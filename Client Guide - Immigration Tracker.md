@@ -1,0 +1,218 @@
+# Immigration Tracker — Client Guide
+
+Immigration Tracker replaces the *Expatriate Quota & CERPAC Tracker* Excel workbook with a desktop app. It tracks two things for each of your clients, each in its own list: **EQ (Expatriate Quota) positions** and **CERPACs** (one per expat, linked to the EQ position the expat holds). It calculates every expiry, blackout and renewal date automatically, shows them on a dashboard, and emails reminders before things expire.
+
+---
+
+## 1. What you receive
+
+A zip file containing:
+
+| Item | Purpose |
+|---|---|
+| `ImmigrationTracker.exe` | The application |
+| `_internal\` folder | Files the app needs — keep it next to the `.exe` |
+
+**Requirements:** Windows 10/11. No Python, Excel or admin rights needed. Microsoft Outlook is only needed if you want email reminders sent through Outlook.
+
+## 2. Install
+
+1. Unzip to a permanent location, e.g. `C:\Users\<you>\Apps\ImmigrationTracker\` (avoid the Downloads folder).
+2. Double-click `ImmigrationTracker.exe`.
+3. If Windows shows **"Windows protected your PC"**, click **More info → Run anyway** (the app is not code-signed).
+4. Optional: right-click the `.exe` → **Send to → Desktop (create shortcut)**.
+
+> Do not move the `.exe` away from the `_internal` folder — the app will not start without it.
+
+## 3. First-time setup
+
+The first time you open the app, the dashboard shows three set-up steps with a button for each.
+
+1. **Add your client.** **Data & Settings → Clients → + New client**, then add its team: an **Owner** (receives every reminder) and any **Managers** and **Partners** (for escalations).
+2. **Import your Excel tracker.** **Data & Settings → Import & backups → Choose workbook…** and select your *Expatriate Quota & CERPAC Tracker* `.xlsx` file. The app reads the *EQ & CERPAC Tracker* sheet (other sheets in the workbook are ignored), shows how many EQ positions and CERPACs it found and asks you to confirm. Each row becomes an EQ position; the expat on the row (unless *Vacant*) becomes a CERPAC linked to that position. If some rows have missing, unreadable or unusual dates (for example 1926 instead of 2026), click **Show Details** to see exactly which rows to check.
+3. **Set up email notifications** (section 5).
+
+After this, **the app is your tracker**: you no longer need to maintain the Excel file.
+
+**Tip:** if the workbook is saved next to the `.exe` with its original name, the app imports it automatically the first time it opens.
+
+> If a record was imported without a required date (first grant, FMI approval or expiry), its edit form shows that date as **Not set**. Tick **Set** and pick the real date before saving; the app never fills in a date for you.
+
+## 4. Everyday use
+
+| Page | What it's for |
+|---|---|
+| **Dashboard** | A report in the style of Power BI. Use the **Type** slicer (All / EQ / CERPAC) and the **milestone window** to filter it. It shows six headline cards, expiry and status charts, and tiles grouped into **EQ positions** and **CERPAC** (e.g. *EQ notification due*, *EQ in blackout*, *Expired EQs*, *Final-term EQs*, *CERPAC 4-month / 1-month notice*). **Click any card, tile, slice or bar** to open the matching filtered list. Below: **Action required** (each record with *why it is flagged* and the *next step*; double-click or press Enter to open it) and **Upcoming milestones**. On a smaller window the dashboard rearranges itself into fewer columns. |
+| **EQ Positions** | All EQ positions with EQ status, Renewal, the expat holding it (*Vacant* if none), EQ expiry, EQ notification, blackout and lifespan end. Filter by **EQ status** (including **Vacant** and **Filled**), **Renewal**, the **year** and **month** of the EQ expiry, and **upcoming expiry** (*Already expired*, or expiring within 30 / 60 / 90 days, 6 or 12 months). Filters combine, e.g. 2027 + March. The search box above the table finds an EQ position or expat by name. **Update FMI approval…** sets a new FMI approval date for the selected rows at once (EQ expiry and notices recalculate). |
+| **CERPAC** | One record per expat: name, the EQ position they hold, CERPAC expiry, days left, CERPAC status and both CERPAC notice dates, plus the status, expiry and blackout date of their EQ position (a CERPAC can't be renewed on an EQ in blackout or expired). Filter by CERPAC status, EQ status, the **year** and **month** of the CERPAC expiry and **upcoming expiry**; search by expat name or EQ position. Add, edit or delete CERPACs here; to move an expat to another position, edit the CERPAC and choose the new **EQ position held**. Deleting an EQ position keeps its CERPAC (shown as *No EQ position*); deleting a CERPAC makes its position vacant. |
+| **Milestones** | Every EQ and CERPAC milestone with its date, **Action** status (*Not started*, *In progress*, *Done*), expiry date, state (*Upcoming*, *Due now*, *Expired*, *Passed*) and a plain-English description. **Mark in progress / Mark done** stop escalation emails (see section 5). Double-click a milestone to open its record. |
+| **Activity History** | Read-only record of **every** change, newest first: records added, edited (old and new value of each field) and deleted, FMI updates, imports, action status changes, client and team changes, business-rule changes and restores, with who made them and when. Search by position, field, value, action or user; filter by type. |
+| **Data & Settings** | **Clients** (clients and their teams; archive or restore clients), **Notifications** (who receives each client's reminders, delivery by Outlook or SMTP, the reminder schedule and escalation; see section 5), **Import & backups** (import / export Excel, back up now, restore previous data), **Reminder rules** (a summary of every email the app sends, to whom and when), **Preferences** (theme, dashboard milestone window, **maximum EQ lifespan**) and **Business rules**. |
+
+Dates and statuses recalculate automatically every day, so nothing needs refreshing. Press **F5** to refresh straight away if you like.
+
+### Working faster
+
+| Keys | Action |
+|---|---|
+| **Ctrl+1 … Ctrl+6** | Open the pages in the order shown in the sidebar |
+| **Ctrl+F** | Jump to the search box of the current table |
+| **Ctrl+N** | Add an EQ position or a CERPAC (on the EQ Positions or CERPAC page) |
+| **Enter** / double-click | Open the selected record |
+| **Delete** | Delete the selected records (you are asked to confirm) |
+| **F5** | Refresh |
+
+Edit, Delete and the other buttons that act on selected rows are greyed out until you select at least one row. Confirmations ("Saved", "2 records deleted") appear briefly in the bar at the bottom of the window.
+
+### Rules used
+
+| Item | Rule |
+|---|---|
+| EQ expiry | Most recent FMI approval + 2 years (update the FMI approval date in the app when a renewal is approved) |
+| EQ notification | 7 months before EQ expiry |
+| EQ blackout | Closes 6 months before EQ expiry (no new expat or CERPAC renewal on that EQ) |
+| CERPAC notifications | 4 months and 1 month before CERPAC expiry |
+| Lifespan end | First grant + maximum EQ lifespan (default 4 years, changeable in **Data & Settings → Preferences**) |
+
+**Renewal column:** *Renewable* · *Final term* (still active, but cannot be renewed once it expires) · *Expired – renewable* · *Expired – non-renewable* (cannot be renewed).
+
+**Status colours:** green = on track / valid · amber = EQ notify / 4-month notice · orange = EQ blackout / 1-month notice / due now · red = expired · purple = final term · grey = vacant / not set.
+
+## 5. Email notifications, recipients and escalation
+
+### What gets sent
+
+**Notices** are sent **once**, when the notice date is reached: **EQ notification 7 months** before EQ expiry, and **CERPAC notifications 4 months and 1 month** before CERPAC expiry. If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional **countdown reminders** (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.
+
+If nobody acts on an item, the app **follows up and escalates** automatically, as described below.
+
+### Who receives what: roles
+
+Each client's reminders go to **that client's own team**. Every team member has a role:
+
+| Role | Who | Receives |
+|---|---|---|
+| **Owner** | The team member(s) who do the work | Every notice and reminder, plus a second reminder if they haven't started |
+| **Manager** | Their manager | Escalations only. The Owners are copied |
+| **Partner** | The responsible partner or director | Final escalations only. The Owners and Managers are copied |
+
+You can have several people in each role. Everyone in a role gets that role's emails.
+
+### Add or change team members
+
+1. Open **Data & Settings → Clients** (or click **Manage team…** on **Data & Settings → Notifications**) and choose the client.
+2. Click **+ Add team member**, enter the **email address** and, optionally, the **name**, and pick the **role**: *Owner*, *Manager* or *Partner*.
+3. To change someone's name or role, double-click them (or select them and click **Edit**).
+4. To stop emails to someone for a while (e.g. during leave), edit them and untick **Active**. **Remove** deletes them from the team.
+
+> Every client needs at least one active **Owner**, or its reminders can't be sent; the app warns you on the Clients tab and the Notifications tab. Add at least one **Manager** and one **Partner** if you want escalation to work. If an item needs escalating and nobody has that role, the app shows a warning in **Last check**. The escalation is held back and goes out as soon as someone with that role is added.
+
+### How escalation works
+
+After the first email about an item, the app checks every day whether someone has marked it **In progress** or **Done**. If it is still **Not started**:
+
+| Days after the first email | Email goes to | Copied to |
+|---|---|---|
+| **3 days** | Owners: *second reminder* | — |
+| **7 days** | **Manager**: *escalation* | Owners |
+| **14 days** | **Partner**: *escalation* | Owners and Managers |
+
+- Each step is sent **once**. If the PC was off, only the latest step reached is sent, never a backlog.
+- Emails sent **before** escalation was installed only count from the day you installed it. Old notices don't jump straight to the partner.
+- An "item" is one expiry of one position and expat. Renewing the expiry date starts a fresh cycle.
+
+**Change the timing:** on **Notifications → Reminder schedule → Escalation**, set the days for **Owners again after**, **Manager after** and **Partner after**, then click **Save settings**. Set a step to **Off** to skip it. Untick **Escalate items still 'Not started'…** to turn escalation off completely. Each step must come after the previous one.
+
+### Stop the reminders: mark items on the Milestones page
+
+Escalation only happens when nobody records that work has started. When you pick up an item:
+
+1. Open **Milestones** and find the item. Use the **All actions** filter to show only *Not started* items.
+2. Select it (Ctrl+click to select several).
+3. Click:
+   - **Mark in progress**: you are working on it. **No more escalation.** The normal notices still arrive as deadlines get closer.
+   - **Mark done**: finished. **All emails for that item stop.**
+   - **Reset**: back to *Not started*, e.g. if it was marked by mistake.
+
+The status applies to every milestone for the same expiry. Every status change is recorded in **Activity History** with who changed it and when.
+
+> When a renewal is approved, also update the date (e.g. **Update FMI approval…** or the CERPAC expiry). The new expiry date then gets its own notices and escalation in due course.
+
+### Delivery and first-time setup
+
+1. Add each client's team as above.
+2. Open **Data & Settings → Notifications**. **Delivery:** choose **Outlook** (sends from the Outlook account on this PC) or **SMTP server** (enter host, port, username, password and from address; the password is stored encrypted for your Windows account only).
+3. Tick **Send notification emails automatically**, choose the notices / countdown reminders, check the **Escalation** days → **Save settings**.
+4. Click **Send test email…**. Choose which email to test (*Reminder notice*, *Second reminder*, *Escalation to Manager* or *Escalation to Partner*) and who receives it (pre-filled with the client's active team; type any addresses, separated by commas). The window previews the email exactly as it will be sent, built from the client's current records (or examples when nothing is coming up); **Open in browser** shows it full size. Click **Send test email**: it arrives marked **[TEST]**, and nothing is recorded as sent, so real reminders are not affected. Sending happens in the background, so you can keep working.
+5. Click **Install background check** so emails go out even when the app is closed (runs daily at 08:00 and shortly after you sign in; catches up if the PC was off).
+
+**Data & Settings → Reminder rules** lists every email the app can send, when it goes out, who receives it and who is copied, and whether it is currently **On** or **Off**.
+
+Each email opens with how many items need attention and the soonest expiry, then one short table for **EQ positions** and one for **CERPACs**, soonest first. Every row shows the position, the expat, the notice, the expiry date with a coloured marker (red: expired or within a month; orange: within 4 months), and the next step underneath. Escalation emails also show how long each item has had no action. The layout fits Outlook, webmail and phones. **Due now** lists what the next check will send, including follow-ups and escalations. The **Sent log** lists everything already sent, with *Sent as* showing *Notice*, *Second reminder (Owner)*, *Escalation to Manager* or *Escalation to Partner*.
+
+> Reminders need the PC to be on and the user signed in. If Outlook blocks automated sending under company policy, switch to **SMTP**.
+
+## 6. Importing again, backups and recovery
+
+You can import a workbook again at any time, for example an updated tracker from a colleague. The app compares the file with what it already holds and shows you what will change before anything is saved:
+
+| Result | Meaning |
+|---|---|
+| **New** | In the file but not in the app — it will be added |
+| **Updated** | In both, with different values — the file's values are applied (click **Show Details** to see each change) |
+| **Unchanged** | Identical — nothing happens |
+| **Not in this file** | Only in the app (e.g. added in the app since the last import) |
+
+Then choose:
+
+- **Update and add** (recommended) — applies the changes and adds new records. Records that are only in the app are **kept**.
+- **Replace** — the same, but records that are not in the file are **removed** (you are asked to confirm).
+- **Cancel** — nothing is changed.
+
+Good to know:
+
+- EQ positions are matched by **S/N and title**, or by title alone if the S/N was renumbered. CERPACs are matched by **expat name**, so an expat who moved to another position keeps their CERPAC record and it is relinked.
+- **Nothing is duplicated**. Importing the same file twice says *Already up to date*.
+- A **blank date** in the file never erases a date already in the app. A **blank or *Vacant* expat** means the position is now vacant: a CERPAC that was on it is unlinked (and kept, unless you choose *Replace*).
+- Notes added in the app are kept (and are included when you export to Excel).
+- Only the *EQ & CERPAC Tracker* sheet is read; other sheets in the workbook are ignored.
+- Notices already emailed are **not sent again** after an import.
+- Every import and every changed field is listed in **Activity History**.
+- If the file isn't a tracker, is damaged, password-protected, or missing required columns, the app explains what's wrong and **your current data is left untouched**.
+- **Export workbook…** creates an Excel copy (original layout with live formulas) for sharing, reporting or archiving, plus a separate **CERPAC** sheet listing every CERPAC.
+
+### Backups and undo
+
+A backup of all clients is saved **automatically**: once a day when the app opens, and before every import, delete and restore. You can also click **Back up now** (**Data & Settings → Import & backups**). The latest 20 are kept.
+
+To undo a change: **Data & Settings → Import & backups → Restore previous data…** and pick the backup by date and time. The current data is backed up first, so you can switch back.
+
+**Archiving a client** hides it, its records and its reminders, but deletes nothing. Bring it back with **Data & Settings → Clients → Archived clients…**.
+
+## 7. Where data is stored
+
+| What | Location |
+|---|---|
+| Tracker data | `%APPDATA%\ImmigrationTracker\tracker.db` |
+| Automatic backups (last 20) | `%APPDATA%\ImmigrationTracker\backups\` (**Open backups folder** in Data & Settings) |
+| Reminder log / error log | `%APPDATA%\ImmigrationTracker\alerts.log`, `error.log` |
+
+Data is per Windows user on each PC. To move to a new PC, export to Excel and import it there (or copy `tracker.db`).
+
+## 8. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| App doesn't start | Make sure `_internal` is in the same folder as the `.exe`; unzip again if needed. |
+| "Immigration Tracker is already open" | Only one copy can run at a time, so two windows never change the same data. Use the open window (check the taskbar). |
+| "Data file is in use" | Another program (a backup or sync tool, or the reminder task) had the data file open. Wait a minute and open the app again. Nothing was changed. |
+| "Windows protected your PC" | **More info → Run anyway**. |
+| Import says the file can't be read | Open it in Excel, **Save As → Excel Workbook (.xlsx)** without a password, and retry. |
+| Import says a column is missing | Check the header row contains *EQ POSITION TITLE*, *FIRST GRANT* and *MOST RECENT FMI APPROVAL*. |
+| Test email fails (Outlook) | Open Outlook once and sign in, then retry; or use SMTP. |
+| No reminders arriving | Check **Data & Settings → Notifications**: the client has an active Owner, automatic sending is ticked, the background check is installed, and the "Last check" line. **Data & Settings → Reminder rules** shows which emails are On. |
+| "The saved SMTP password can't be read" | The password was saved by another Windows user or on another PC. Type it again in **Notifications → Delivery** and click **Save settings**. |
+| Manager / Partner never get escalations | Make sure someone on the client's team has that role and is *Active*, escalation is ticked, and the step isn't set to *Off*. Items marked *In progress* or *Done* are never escalated. |
+| Escalations keep coming for an item we're handling | On **Milestones**, select the item and click **Mark in progress** (or **Mark done** when finished). |
+| Something went wrong message | Your data is safe. Send `%APPDATA%\ImmigrationTracker\error.log` to support. |
+| Wrong old version opens | Delete any older copies of `ImmigrationTracker.exe` (e.g. on the Desktop) and use the new one. |

@@ -1,0 +1,2016 @@
+"""Application pages: Dashboard, EQ Positions, CERPAC, Milestones, Activity History, Data & Settings."""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCharts import (QBarCategoryAxis, QBarSeries, QBarSet, QChart, QChartView,
+                              QHorizontalStackedBarSeries, QLegend, QPieSeries, QValueAxis)
+from PySide6.QtCore import QMargins, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+                               QStackedLayout, QTabWidget, QToolTip, QVBoxLayout, QWidget)
+
+from .. import notifications as N
+from .. import rules as R
+from ..db import (ACTION_STATUSES, ITEM_CERPAC, ITEM_CLIENT, ITEM_EQ, ITEM_MEMBER, ITEM_MILESTONE, ROLES,
+                  STATUS_DONE, STATUS_IN_PROGRESS, STATUS_NOT_STARTED, Cerpac, EQPosition)
+from ..excel_io import ImportFailed, export_workbook, import_workbook
+from ..notifications import matter_key
+from ..reimport import CERPAC, NEW, NOT_IN_FILE, UNCHANGED, UPDATED, apply_import, plan_import
+from ..services import TILE_GROUPS, CerpacRow, EQRow, TrackerService
+from .dialogs import CerpacDialog, ClientDialog, EQDialog, FmiUpdateDialog, TeamMemberDialog
+from .theme import STATUS_TONE
+from .widgets import (ROLE_HELP, BreakdownRow, Card, Column, DataTable, EmptyState, MetricCard, ResponsiveGrid,
+                      RowTableModel, SplitBar, Visual, debounced, plural)
+
+
+def _shelf(v) -> str:
+    if v == "":
+        return "—"
+    return "Expired" if v is None else str(v)
+
+
+def _title(text: str, obj: str = "CardTitle") -> QLabel:
+    lbl = QLabel(text)
+    lbl.setObjectName(obj)
+    return lbl
+
+
+def _muted(text: str) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setObjectName("Muted")
+    lbl.setWordWrap(True)
+    return lbl
+
+
+class Page(QWidget):
+    title = ""
+    subtitle = ""
+    has_search = False      # pages that use the search box in the top bar
+    data_changed = Signal()
+    message = Signal(str)   # short confirmation shown in the status bar ("2 records deleted")
+
+    def __init__(self, svc: TrackerService, tokens: dict):
+        super().__init__()
+        self.svc = svc
+        self.tokens = tokens
+
+    def refresh(self) -> None: ...
+
+    def set_search(self, text: str) -> None: ...
+
+    def set_tokens(self, tokens: dict) -> None:
+        self.tokens = tokens
+
+    def require_client(self, action: str) -> int | None:
+        """The client new records go to; in the 'All clients' view, ask the user to pick one first."""
+        if self.svc.client_id is None:
+            QMessageBox.information(self, "Choose a client first",
+                                    f"You are viewing all clients. To {action}, choose the client in the "
+                                    "Client dropdown at the top of the sidebar.")
+        return self.svc.client_id
+
+
+def _client_of(row) -> int | None:
+    rec = getattr(row, "rec", row)
+    return getattr(rec, "client_id", None)
+
+
+def _client_column(svc) -> Column:
+    return Column("Client", lambda r: svc.client_name(_client_of(r)), width=170,
+                  tooltip="The client this record belongs to")
+
+
+# --- Dashboard --------------------------------------------------------------
+
+SLICER_TYPES = [("All", ""), ("EQ", R.SRC_EQ), ("CERPAC", R.SRC_CERPAC)]
+WINDOW_CHOICES = [30, 60, 90, 180, 365]
+
+
+def _chart_view(min_height: int, name: str = "") -> QChartView:
+    view = QChartView()
+    view.setRenderHint(QPainter.Antialiasing)
+    view.setBackgroundBrush(Qt.transparent)
+    view.setFixedHeight(min_height)  # charts otherwise grow to fill the scroll area and push content down
+    view.setAccessibleName(name)
+    return view
+
+
+def _show_tip(text: str) -> None:
+    QToolTip.showText(QCursor.pos(), text)
+
+
+class DashboardPage(Page):
+    """Power BI style report: header with slicers, card visuals, charts, multi-row cards and table visuals."""
+    title = "Dashboard"
+    subtitle = "Report view · use the slicers to filter, hover for details, click any visual to drill through"
+    navigate = Signal(str, object)  # page key, {filter key: value, "search": text}
+
+    def __init__(self, svc, tokens):
+        super().__init__(svc, tokens)
+        self._type = ""
+        self._window_choice: int | None = None
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        inner = QWidget()
+        inner.setObjectName("Canvas")
+        self.scroll.setWidget(inner)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.scroll)
+
+        page = QVBoxLayout(inner)
+        page.setContentsMargins(20, 16, 20, 20)
+        page.setSpacing(12)
+        page.addWidget(self._build_header())
+        self.welcome = self._build_welcome()
+        page.addWidget(self.welcome)
+        self.report = QWidget()
+        lay = QVBoxLayout(self.report)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        page.addWidget(self.report)
+        page.addStretch()  # keeps the header compact when the welcome panel is shown instead of the report
+
+        # Card visuals: six across on a wide screen, reflowing to 3 + 3 or 2 + 2 + 2 on narrower windows.
+        self.metric_grid = ResponsiveGrid(min_width=165)
+        self.metrics: dict[str, MetricCard] = {}
+        for key, label, tone, tip in (
+            ("records", "Records tracked", "chart1", "EQ positions and CERPACs tracked (each in its own register)"),
+            ("actions", "Action required", "red", "EQs and CERPACs past a notification, blackout or expiry trigger"),
+            ("expired", "Expired", "orange", "Expired EQs and CERPACs in scope"),
+            ("due", "Milestones in window", "amber", "Milestones falling inside the selected window"),
+            ("vacant", "Vacant", "grey", "EQ positions without an expat"),
+            ("health", "On track", "green", "EQ positions that are On Track plus CERPACs that are Valid; with the EQ or CERPAC slicer, only that register counts"),
+        ):
+            card = MetricCard(label, tone, tokens, tip + ". Click to drill through.")
+            card.clicked.connect(lambda k=key: self._open_metric(k))
+            self.metrics[key] = card
+            self.metric_grid.add(card)
+        lay.addWidget(self.metric_grid)
+
+        # Column chart + action donut
+        self.chart_grid = ResponsiveGrid(min_width=360)
+        self.bar_card = Visual("Expiries by month", "Next 24 months · hover over a column to see the count")
+        self.bar_view = _chart_view(300, "Expiries by month")
+        self.bar_card.body.addWidget(self.bar_view)
+        self.type_card = Visual("Action required by type", "Click a slice to filter the report")
+        self.type_view = _chart_view(300, "Action required by type")
+        self.type_card.body.addWidget(self.type_view)
+        self.chart_grid.add(self.bar_card, 2)
+        self.chart_grid.add(self.type_card, 1)
+        lay.addWidget(self.chart_grid)
+
+        # Status visuals
+        self.status_grid = ResponsiveGrid(min_width=360)
+        self.pie_card = Visual("EQ status", "Click a slice to open those EQ positions")
+        self.pie_view = _chart_view(260, "EQ status")
+        self.pie_card.body.addWidget(self.pie_view)
+        self.cerpac_card = Visual("CERPAC status", "Click a bar to open those CERPACs")
+        self.cerpac_view = _chart_view(260, "CERPAC status")
+        self.cerpac_card.body.addWidget(self.cerpac_view)
+        for w in (self.pie_card, self.cerpac_card):
+            self.status_grid.add(w)
+        lay.addWidget(self.status_grid)
+
+        # Multi-row cards, grouped so EQ and CERPAC figures are never mixed.
+        self.group_grid = ResponsiveGrid(min_width=360)
+        self.kpis: dict[str, BreakdownRow] = {}
+        self._tile_targets: dict[str, tuple[str, dict]] = {}
+        self._groups: dict[str, Visual] = {}
+        for key, name, hint in TILE_GROUPS:
+            v = Visual(name, hint)
+            self._groups[key] = v
+            self.group_grid.add(v)
+        for t in svc.tiles():
+            item = BreakdownRow(t.title, t.tone, tokens, t.tooltip)
+            item.clicked.connect(lambda k=t.key: self._open_tile(k))
+            self.kpis[t.key] = item
+            self._groups[t.group].body.addWidget(item)
+        for v in self._groups.values():
+            v.body.addStretch()
+        lay.addWidget(self.group_grid)
+
+        # Table visual: action required
+        self.actions_card = Visual("Action required",
+                                   "Soonest expiry first · double-click a row (or press Enter) to open the record")
+        self.actions_badge = QLabel()
+        self.actions_badge.setObjectName("Badge")
+        self.actions_card.header.insertWidget(1, self.actions_badge)
+        self.actions_model = RowTableModel([_client_column(svc)] + _action_columns(svc), tokens, lambda: svc.today)
+        self.actions_table = DataTable(self.actions_model, tokens, "Action required")
+        self.actions_table.setMinimumHeight(380)
+        self.actions_table.activated.connect(self._open_action)
+        self.actions_empty = EmptyState("All clear", "Nothing in scope needs action today.")
+        self.actions_card.body.addWidget(self.actions_table)
+        self.actions_card.body.addWidget(self.actions_empty)
+        lay.addWidget(self.actions_card)
+
+        # Table visual: upcoming milestones
+        self.ms_card = Visual("Upcoming milestones")
+        view_all = QPushButton("View all milestones")
+        view_all.setObjectName("Ghost")
+        view_all.setCursor(Qt.PointingHandCursor)
+        view_all.clicked.connect(lambda: self.navigate.emit("alerts", {}))
+        self.ms_card.header.addWidget(view_all)
+        self.ms_model = RowTableModel([_client_column(svc)] + _event_columns(svc), tokens, lambda: svc.today)
+        self.ms_table = DataTable(self.ms_model, tokens, "Upcoming milestones")
+        self.ms_table.setMinimumHeight(320)
+        self.ms_empty = EmptyState("Nothing coming up", "No milestones in scope fall within the selected window.")
+        self.ms_card.body.addWidget(self.ms_table)
+        self.ms_card.body.addWidget(self.ms_empty)
+        lay.addWidget(self.ms_card)
+
+    def _build_welcome(self) -> QWidget:
+        """First-run panel shown instead of an empty report."""
+        box = QWidget()
+        box.setObjectName("Welcome")
+        box.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(32, 28, 32, 32)
+        lay.setSpacing(16)
+        lay.addWidget(_title("Welcome to Immigration Tracker", "WelcomeTitle"))
+        self.welcome_text = _muted("")
+        lay.addWidget(self.welcome_text)
+        steps = (
+            ("1", "Add your client", "Create the client and add its team: an Owner, then any Managers and "
+                                     "Partners for escalations.", "Open Clients", ("data", {"tab": "Clients"})),
+            ("2", "Import your Excel tracker", "Load the EQ & CERPAC sheet. You'll see a summary "
+                                               "and any rows that need attention.", "Import workbook",
+             ("data", {"tab": "Import & backups"})),
+            ("3", "Set up email notifications", "Choose Outlook or SMTP, send a test email and install the "
+                                                "background check.", "Open Notifications", ("notifications", {})),
+        )
+        for num, title, text, button, target in steps:
+            row = QHBoxLayout()
+            row.setSpacing(16)
+            n = QLabel(num)
+            n.setObjectName("StepNumber")
+            n.setAlignment(Qt.AlignCenter)
+            row.addWidget(n, 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            col.addWidget(_title(title, "StepTitle"))
+            col.addWidget(_muted(text))
+            row.addLayout(col, 1)
+            b = QPushButton(button)
+            b.setObjectName("Primary" if num == "1" else "")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, t=target: self.navigate.emit(*t))
+            row.addWidget(b, 0, Qt.AlignVCenter)
+            lay.addLayout(row)
+        lay.addWidget(_muted("You can also add records one by one on the EQ Positions and CERPAC pages."))
+        return box
+
+    # --- header & slicers ---------------------------------------------------------
+
+    def _build_header(self) -> QWidget:
+        header = QWidget()
+        header.setObjectName("ReportHeader")
+        header.setAttribute(Qt.WA_StyledBackground, True)
+        outer = QVBoxLayout(header)
+        outer.setContentsMargins(20, 14, 20, 14)
+        split = SplitBar(breakpoint=820, spacing=24)  # slicers move under the title on narrow windows
+        outer.addWidget(split)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(_title("Immigration compliance report", "ReportTitle"))
+        self.report_sub = QLabel()
+        self.report_sub.setObjectName("ReportSub")
+        self.report_sub.setWordWrap(True)
+        titles.addWidget(self.report_sub)
+        split.left.addLayout(titles)
+        h = split.right
+
+        type_box = QVBoxLayout()
+        type_box.setSpacing(4)
+        type_box.addWidget(_title("TYPE", "SlicerLabel"))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(0)
+        self.slicer = QButtonGroup(self)
+        self.slicer.setExclusive(True)
+        self.slicer_buttons: dict[str, QPushButton] = {}
+        for label, value in SLICER_TYPES:
+            b = QPushButton(label)
+            b.setObjectName("Slicer")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setChecked(value == "")
+            b.clicked.connect(lambda _=False, v=value: self.set_type(v))
+            self.slicer.addButton(b)
+            self.slicer_buttons[value] = b
+            buttons.addWidget(b)
+        type_box.addLayout(buttons)
+        h.addLayout(type_box)
+
+        win_box = QVBoxLayout()
+        win_box.setSpacing(4)
+        win_box.addWidget(_title("MILESTONE WINDOW", "SlicerLabel"))
+        self.window_combo = QComboBox()
+        self.window_combo.setMinimumWidth(130)
+        self.window_combo.currentIndexChanged.connect(self._window_changed)
+        win_box.addWidget(self.window_combo)
+        h.addLayout(win_box)
+        return header
+
+    def set_type(self, value: str) -> None:
+        self._type = value
+        self.slicer_buttons[value].setChecked(True)
+        self.refresh()
+
+    def _window_changed(self) -> None:
+        if self.window_combo.signalsBlocked():
+            return
+        self._window_choice = self.window_combo.currentData()
+        self.refresh()
+
+    def _window(self) -> int:
+        if self._window_choice:
+            return self._window_choice
+        return int(self.svc.db.get_setting("alert_window_days") or 90)
+
+    def _sync_window_combo(self) -> None:
+        window = self._window()
+        choices = sorted(set(WINDOW_CHOICES) | {window})
+        self.window_combo.blockSignals(True)
+        self.window_combo.clear()
+        for d in choices:
+            self.window_combo.addItem(f"Next {d} days", d)
+        self.window_combo.setCurrentIndex(choices.index(window))
+        self.window_combo.blockSignals(False)
+
+    def _in_scope(self, source: str) -> bool:
+        return not self._type or self._type == source
+
+    # --- drill-through -------------------------------------------------------------
+
+    def _open_tile(self, key: str) -> None:
+        page, filters = self._tile_targets[key]
+        self.navigate.emit(page, dict(filters))
+
+    def _open_action(self, index) -> None:
+        item = self.actions_table.source.row_at(self.actions_table.proxy.mapToSource(index).row())
+        self.navigate.emit(item.page, {"search": item.search})
+
+    def _open_metric(self, key: str) -> None:
+        if key == "actions":
+            self.scroll.ensureWidgetVisible(self.actions_card)
+            return
+        if key == "due":
+            self.navigate.emit("alerts", {})
+            return
+        cerpac = self._type == R.SRC_CERPAC
+        filters = {}
+        if key == "expired":
+            filters = {"status": R.CERPAC_EXPIRED if cerpac else R.ST_EXPIRED}
+        elif key == "health":
+            filters = {"status": R.CERPAC_VALID if cerpac else R.ST_OK}
+        self.navigate.emit("cerpac" if cerpac else "eq", filters)
+
+    # --- refresh -------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        svc = self.svc
+        self._sync_window_combo()
+        window = self._window()
+        n_clients = len(svc.db.clients())
+        scope = (svc.client_name(svc.client_id) if svc.client_id
+                 else (f"All clients ({n_clients})" if n_clients else "No clients yet"))
+        self.report_sub.setText(f"{scope} · data as of {svc.today:%d %b %Y} · "
+                                f"{plural(len(svc.eq_rows), 'EQ position')} · {plural(len(svc.cerpac_rows), 'CERPAC')}")
+
+        # First run (or a client with no records yet): guide the user instead of showing an empty report.
+        empty = not svc.has_records
+        self.welcome.setVisible(empty)
+        self.report.setVisible(not empty)
+        for b in self.slicer_buttons.values():
+            b.setEnabled(not empty)
+        self.window_combo.setEnabled(not empty)
+        if empty:
+            self.welcome_text.setText(
+                f"{scope} has no EQ positions or CERPACs yet. Three steps get you started:"
+                if svc.client_id else "There's no data yet. Three steps get you started:")
+            return
+
+        for t in svc.tiles():
+            item = self.kpis[t.key]
+            item.set(t.count, t.hint)
+            item.setToolTip(f"{t.tooltip}. Click to open the list.")
+            self._tile_targets[t.key] = (t.page, t.filters)
+        self._groups["eq"].setVisible(self._in_scope(R.SRC_EQ))
+        self._groups["cerpac"].setVisible(self._in_scope(R.SRC_CERPAC))
+        self.group_grid.refresh_layout()
+
+        all_items = svc.action_items()
+        items = [a for a in all_items if self._in_scope(a.source)]
+        self.actions_model.set_rows(all_items)
+        self.actions_table.proxy.set_column_filter(1, self._type)
+        self.actions_table.sortByColumn(5, Qt.AscendingOrder)
+        self.actions_table.setColumnHidden(0, svc.client_id is not None)
+        self.actions_badge.setText(str(len(items)))
+        self.actions_badge.setVisible(bool(items))
+        self.actions_table.setVisible(bool(items))
+        self.actions_empty.setVisible(not items)
+
+        all_events = svc.upcoming_events(window)
+        events = [e for e in all_events if self._in_scope(e.source)]
+        self.ms_card.title.setText(f"Upcoming milestones · next {window} days")
+        self.ms_model.set_rows(all_events)
+        self.ms_table.proxy.set_column_filter(3, self._type)
+        self.ms_table.sortByColumn(1, Qt.AscendingOrder)
+        self.ms_table.setColumnHidden(0, svc.client_id is not None)
+        self.ms_table.setVisible(bool(events))
+        self.ms_empty.setVisible(not events)
+
+        self._update_metrics(items, events)
+        self._bar_chart()
+        self._type_chart(all_items)
+        self.pie_card.setVisible(self._in_scope(R.SRC_EQ))
+        self.cerpac_card.setVisible(self._in_scope(R.SRC_CERPAC))
+        self.status_grid.refresh_layout()
+        self._pie_chart()
+        self._cerpac_chart()
+
+    def _update_metrics(self, items, events) -> None:
+        eq, cp = self.svc.eq_rows, self.svc.cerpac_rows
+        n = len(eq)
+        in_eq, in_cp = self._in_scope(R.SRC_EQ), self._in_scope(R.SRC_CERPAC)
+        self.metrics["records"].set((n if in_eq else 0) + (len(cp) if in_cp else 0),
+                                    " · ".join(([plural(n, "EQ position")] if in_eq else [])
+                                               + ([plural(len(cp), "CERPAC")] if in_cp else [])))
+
+        by_type = {s: sum(1 for a in items if a.source == s) for s in R.SOURCES}
+        self.metrics["actions"].set(len(items), " · ".join(f"{v} {k}" for k, v in by_type.items() if v)
+                                    or "Nothing to action")
+
+        exp = {
+            R.SRC_EQ: sum(1 for r in eq if r.calc.status == R.ST_EXPIRED) if self._in_scope(R.SRC_EQ) else 0,
+            R.SRC_CERPAC: sum(1 for r in cp if r.calc.status == R.CERPAC_EXPIRED) if in_cp else 0,
+        }
+        self.metrics["expired"].set(sum(exp.values()), " · ".join(f"{v} {k}" for k, v in exp.items() if v)
+                                    or "None expired")
+
+        self.metrics["due"].set(len(events), f"Next {self._window()} days")
+        vacant = sum(1 for r in eq if r.calc.vacant)
+        self.metrics["vacant"].set(vacant, f"of {plural(n, 'EQ position')}")
+
+        # On track: EQ positions that are On Track and CERPACs that are Valid, within the slicer's scope.
+        good = ((sum(1 for r in eq if r.calc.status == R.ST_OK) if in_eq else 0)
+                + (sum(1 for r in cp if r.calc.status == R.CERPAC_VALID) if in_cp else 0))
+        total = (n if in_eq else 0) + (len(cp) if in_cp else 0)
+        noun = "EQ position" if not in_cp else "CERPAC" if not in_eq else "record"
+        self.metrics["health"].set(f"{round(100 * good / total) if total else 0}%", f"{good} of {plural(total, noun)}")
+
+    # --- charts --------------------------------------------------------------------
+
+    def _style_chart(self, chart: QChart, legend_at=Qt.AlignTop) -> None:
+        t = self.tokens
+        chart.setBackgroundVisible(False)
+        chart.setPlotAreaBackgroundVisible(False)
+        chart.setMargins(QMargins(0, 0, 0, 0))
+        chart.layout().setContentsMargins(0, 0, 0, 0)
+        chart.setAnimationOptions(QChart.SeriesAnimations)
+        chart.setAnimationDuration(350)
+        legend = chart.legend()
+        legend.setAlignment(legend_at)
+        legend.setMarkerShape(QLegend.MarkerShapeCircle)
+        legend.setLabelColor(QColor(t["text_muted"]))
+        f = QFont()
+        f.setPointSize(9)
+        legend.setFont(f)
+
+    def _style_axes(self, *axes) -> None:
+        t = self.tokens
+        f = QFont()
+        f.setPointSize(8)
+        grid = QPen(QColor(t["border"]))
+        grid.setStyle(Qt.DashLine)
+        for axis in axes:
+            axis.setLabelsColor(QColor(t["text_muted"]))
+            axis.setLabelsFont(f)
+            axis.setGridLinePen(grid)
+            axis.setLinePenColor(QColor(t["border"]))
+
+    @staticmethod
+    def _set_chart(view: QChartView, chart: QChart) -> None:
+        old = view.chart()
+        view.setChart(chart)
+        if old is not None and old is not chart:
+            old.deleteLater()
+
+    def _value_axis(self, peak: int) -> QValueAxis:
+        ay = QValueAxis()
+        ay.setRange(0, peak + 1)
+        ay.setTickCount(min(peak + 2, 6))
+        ay.setLabelFormat("%d")
+        return ay
+
+    def _bar_chart(self) -> None:
+        t = self.tokens
+        data = self.svc.expiries_by_month(24)
+        labels = [d[0] for d in data]
+        all_series = [
+            (R.SRC_EQ, "EQ expiry", [d[1] for d in data], t["chart1"]),
+            (R.SRC_CERPAC, "CERPAC expiry", [d[2] for d in data], t["purple"]),
+        ]
+        series = QBarSeries()
+        series.setBarWidth(0.75)
+        peak = 1
+        for src, name, values, color in all_series:
+            if not self._in_scope(src):
+                continue
+            s = QBarSet(name)
+            s.append(values)
+            s.setColor(QColor(color))
+            s.setBorderColor(QColor(color))
+            s.hovered.connect(lambda on, i, n=name, v=values: on and _show_tip(f"{labels[i]}\n{n}: {v[i]}"))
+            series.append(s)
+            peak = max([peak] + values)
+        chart = QChart()
+        chart.addSeries(series)
+        self._style_chart(chart)
+        ax = QBarCategoryAxis()
+        ax.append(labels)
+        ay = self._value_axis(peak)
+        self._style_axes(ax, ay)
+        ax.setGridLineVisible(False)
+        ax.setTruncateLabels(False)
+        ax.setLabelsAngle(-45)
+        chart.addAxis(ax, Qt.AlignBottom)
+        chart.addAxis(ay, Qt.AlignLeft)
+        series.attachAxis(ax)
+        series.attachAxis(ay)
+        self._set_chart(self.bar_view, chart)
+
+    def _donut(self, view: QChartView, card: Visual, counts: list[tuple[str, int, str]], noun: str,
+               on_click, legend_at=Qt.AlignRight) -> None:
+        """counts: [(label, value, colour)]; on_click(label) is the drill-through for a slice."""
+        t = self.tokens
+        total = sum(v for _, v, _ in counts)
+        card.set_subtitle(f"{total} {noun} · click a slice to drill through" if total else f"No {noun} yet")
+        series = QPieSeries()
+        series.setHoleSize(0.6)
+        series.setPieSize(0.85)
+        for label, value, color in counts:
+            if not value:
+                continue
+            pct = round(100 * value / total)
+            sl = series.append(f"{label}  {value}", value)  # the percentage is in the hover tooltip
+            sl.setColor(QColor(color))
+            sl.setBorderColor(QColor(t["surface"]))
+            sl.setBorderWidth(2)
+            sl.hovered.connect(lambda on, s=sl, txt=f"{label}: {value} of {total} ({pct}%)":
+                               (s.setExploded(on), on and _show_tip(txt)))
+            sl.clicked.connect(lambda lbl=label: on_click(lbl))
+        chart = QChart()
+        chart.addSeries(series)
+        self._style_chart(chart, legend_at)
+        self._set_chart(view, chart)
+
+    def _type_chart(self, items) -> None:
+        t = self.tokens
+        colors = {R.SRC_EQ: t["chart1"], R.SRC_CERPAC: t["purple"]}  # same colours as the EQ / CERPAC pills
+        counts = [(s, sum(1 for a in items if a.source == s), colors[s]) for s in colors]
+        self._donut(self.type_view, self.type_card, counts, "records need action",
+                    lambda s: self.set_type("" if self._type == s else s))
+        if self._type:
+            for sl in self.type_view.chart().series()[0].slices():
+                sl.setExploded(sl.label().startswith(self._type + " "))
+
+    def _pie_chart(self) -> None:
+        t = self.tokens
+        counts = [(s, sum(1 for r in self.svc.eq_rows if r.calc.status == s), t[STATUS_TONE.get(s, "grey")])
+                  for s in R.EQ_STATUSES]
+        self._donut(self.pie_view, self.pie_card, counts, "EQ positions",
+                    lambda s: self.navigate.emit("eq", {"status": s}))
+
+    def _cerpac_chart(self) -> None:
+        t = self.tokens
+        statuses = list(R.CERPAC_STATUSES)
+        counts = [sum(1 for r in self.svc.cerpac_rows if r.calc.status == s) for s in statuses]
+        self.cerpac_card.set_subtitle(f"{sum(counts)} CERPAC records · click a bar to drill through")
+        # One set per status (zero elsewhere) so every bar gets its own status colour.
+        series = QHorizontalStackedBarSeries()
+        series.setBarWidth(0.6)
+        for i, s in enumerate(statuses):
+            bs = QBarSet(s)
+            bs.append([counts[i] if j == i else 0 for j in range(len(statuses))])
+            color = QColor(t[STATUS_TONE.get(s, "grey")])
+            bs.setColor(color)
+            bs.setBorderColor(color)
+            bs.setLabelColor(QColor(t["text"]))
+            bs.hovered.connect(lambda on, _i, s=s, n=counts[i]: on and _show_tip(f"{s}: {n}"))
+            bs.clicked.connect(lambda _i, s=s: self.navigate.emit("cerpac", {"status": s}))
+            series.append(bs)
+        series.setLabelsVisible(True)
+        series.setLabelsFormat("@value")
+        series.setLabelsPosition(QHorizontalStackedBarSeries.LabelsInsideEnd)
+        chart = QChart()
+        chart.addSeries(series)
+        self._style_chart(chart)
+        chart.legend().setVisible(False)
+        ay = QBarCategoryAxis()
+        ay.append(statuses)
+        ax = self._value_axis(max(counts + [1]))
+        self._style_axes(ax, ay)
+        ay.setGridLineVisible(False)
+        chart.addAxis(ay, Qt.AlignLeft)
+        chart.addAxis(ax, Qt.AlignBottom)
+        series.attachAxis(ay)
+        series.attachAxis(ax)
+        self._set_chart(self.cerpac_view, chart)
+
+    def set_tokens(self, tokens):
+        super().set_tokens(tokens)
+        for c in list(self.kpis.values()) + list(self.metrics.values()):
+            c.apply_tokens(tokens)
+        self.actions_table.set_tokens(tokens)
+        self.ms_table.set_tokens(tokens)
+
+
+def _days_left(svc: TrackerService, d) -> int | None:
+    return (d - svc.today).days if d else None
+
+
+def _days_text(v) -> str:
+    if v is None or v == "":
+        return "—"
+    if v == 0:
+        return "Today"
+    return f"{v} days" if v > 0 else f"{-v} days ago"
+
+
+def _action_columns(svc: TrackerService) -> list[Column]:
+    return [
+        Column("Type", lambda a: a.source, "pill", "EQ or CERPAC", 100),
+        Column("Status", lambda a: a.status, "pill", width=150),
+        Column("Position", lambda a: a.position, width=280),
+        Column("Expat", lambda a: a.person, width=150),
+        Column("Expiry date", lambda a: a.expiry, "date", "EQ or CERPAC expiry date", 115, True),
+        Column("Expires in", lambda a: _days_left(svc, a.expiry), "int", width=105, fmt=_days_text),
+        Column("Why it is flagged", lambda a: a.trigger, width=300),
+        Column("Next step", lambda a: a.next_step, width=380),
+    ]
+
+
+def _event_columns(svc: TrackerService) -> list[Column]:
+    return [
+        Column("Date", lambda e: e.when, "date", "Date the milestone is reached", 115),
+        Column("In (days)", lambda e: (e.when - svc.today).days, "int", width=105, fmt=_days_text),
+        Column("Type", lambda e: e.source, "pill", width=100),
+        Column("Milestone", lambda e: e.kind, width=240),
+        Column("Position", lambda e: e.position, width=260),
+        Column("Expat", lambda e: e.person, width=140),
+        Column("Expiry date", lambda e: e.anchor, "date", "The EQ or CERPAC expiry this milestone leads to", 115),
+        Column("State", lambda e: e.state(svc.today), "pill",
+               "Upcoming · Due now (trigger passed, expiry ahead) · Expired · Passed", 110),
+        Column("Details", lambda e: e.detail, width=420),
+    ]
+
+
+# --- Record pages -----------------------------------------------------------
+
+class TablePage(Page):
+    # (filter key, "All …" label, column header, [value or (label, value)])
+    filter_specs: list[tuple[str, str, str, list]] = []
+    empty_message = ""
+    noun = "record"
+    has_search = True
+
+    def __init__(self, svc, tokens, columns: list[Column]):
+        super().__init__(svc, tokens)
+        columns = [_client_column(svc)] + columns
+        self.columns = columns
+        self._selection_buttons: list[QPushButton] = []  # enabled only while rows are selected
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 24)
+        lay.setSpacing(14)
+
+        toolbar = SplitBar(breakpoint=1060)  # buttons move under the filters on narrow windows
+        bar = toolbar.left
+        self.filters: dict[str, QComboBox] = {}
+        self._filter_data: dict[str, list] = {}
+        for key, all_label, header, values in self.filter_specs:
+            cb = QComboBox()
+            cb.addItem(all_label)
+            data_list: list = [""]
+            for v in values:
+                label, data = v if isinstance(v, tuple) else (v, v)
+                cb.addItem(label)
+                data_list.append(data)
+            cb.setMinimumWidth(150)
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+            cb.setToolTip(f"Show only rows with this {header}")
+            cb.setAccessibleName(f"Filter by {header}")
+            col = self._col(header)
+            cb.currentIndexChanged.connect(
+                lambda i, c=col, k=key: self._filter_changed(c, self._filter_data[k][max(i, 0)]))
+            self.filters[key] = cb
+            self._filter_data[key] = data_list
+            bar.addWidget(cb)
+        self.clear_btn = QPushButton("Clear filters")
+        self.clear_btn.setObjectName("Ghost")
+        self.clear_btn.setCursor(Qt.PointingHandCursor)
+        self.clear_btn.clicked.connect(lambda: self.apply_filters({}))
+        self.clear_btn.setVisible(False)
+        self.count = QLabel()
+        self.count.setObjectName("Muted")
+        bar.addWidget(self.clear_btn)
+        bar.addWidget(self.count)
+        bar.addStretch()
+        toolbar.right.addStretch()
+        self._buttons(toolbar.right)
+        lay.addWidget(toolbar)
+
+        card = Card(padding=0)
+        self.model = RowTableModel(columns, tokens, lambda: svc.today)
+        self.table = DataTable(self.model, tokens, self.title)
+        self.table.activated.connect(lambda _: self.edit())
+        self.table.delete_pressed.connect(self.delete)
+        self.table.selectionModel().selectionChanged.connect(self._update_buttons)
+        self.stack = QStackedLayout()
+        self.stack.addWidget(self.table)
+        self.empty = EmptyState(f"No {self.noun}s yet", self.empty_message)
+        self.stack.addWidget(self.empty)
+        card.body.addLayout(self.stack)
+        lay.addWidget(card, 1)
+        self._update_count()
+        self._update_buttons()
+
+    def _selection_button(self, b: QPushButton) -> QPushButton:
+        self._selection_buttons.append(b)
+        return b
+
+    def _update_buttons(self, *_) -> None:
+        has = self.table.selectionModel().hasSelection()
+        for b in self._selection_buttons:
+            b.setEnabled(has)
+
+    def _selected(self, action: str) -> list:
+        """Selected rows, or an explanation when none are selected."""
+        sel = self.table.selected_rows()
+        if not sel:
+            QMessageBox.information(self, "Nothing selected",
+                                    f"Select one or more {self.noun}s first, then {action}. "
+                                    "Use Ctrl+click or Shift+click to select several.")
+        return sel
+
+    def _col(self, header: str) -> int:
+        return next(i for i, c in enumerate(self.columns) if c.header == header)
+
+    def _filter_changed(self, column: int, value) -> None:
+        self.table.proxy.set_column_filter(column, value)
+        for cb in self.filters.values():
+            # Highlight dropdowns that are narrowing the list so active filters are obvious.
+            active = cb.currentIndex() > 0
+            if cb.property("active") != active:
+                cb.setProperty("active", active)
+                cb.style().unpolish(cb)
+                cb.style().polish(cb)
+        self.clear_btn.setVisible(any(cb.currentIndex() > 0 for cb in self.filters.values()))
+        self._update_count()
+
+    def apply_filters(self, filters: dict) -> None:
+        for key, cb in self.filters.items():
+            wanted, options = filters.get(key, ""), self._filter_data[key]
+            cb.setCurrentIndex(options.index(wanted) if wanted in options else 0)
+
+    def _buttons(self, bar: QHBoxLayout) -> None:
+        delete = self._selection_button(QPushButton("Delete"))
+        delete.setObjectName("Danger")
+        delete.setToolTip(f"Delete the selected {self.noun}s (Delete key)")
+        delete.clicked.connect(self.delete)
+        edit = self._selection_button(QPushButton("Edit"))
+        edit.setToolTip(f"Edit the selected {self.noun} (Enter or double-click)")
+        edit.clicked.connect(self.edit)
+        add = QPushButton(f"+  Add {self.noun}")
+        add.setObjectName("Primary")
+        add.setToolTip(f"Add a new {self.noun} (Ctrl+N)")
+        add.clicked.connect(self.add)
+        for b in (delete, edit, add):
+            b.setCursor(Qt.PointingHandCursor)
+            bar.addWidget(b)
+
+    def rows(self) -> list: return []
+
+    def refresh(self) -> None:
+        rows = self.rows()
+        self.model.set_rows(rows)
+        self.table.setColumnHidden(0, self.svc.client_id is not None)
+        self.stack.setCurrentIndex(0 if rows else 1)
+        self._update_count()
+        self._update_buttons()
+
+    def _update_count(self) -> None:
+        if not hasattr(self, "table"):
+            return
+        shown, total = self.table.proxy.rowCount(), self.model.rowCount()
+        self.count.setText(plural(total, self.noun) if shown == total else f"{shown} of {plural(total, self.noun)}")
+        self.clear_btn.setVisible(any(cb.currentIndex() > 0 for cb in self.filters.values()))
+
+    def set_search(self, text: str) -> None:
+        self.table.proxy.set_text(text)
+        self._update_count()
+
+    def set_tokens(self, tokens):
+        super().set_tokens(tokens)
+        self.table.set_tokens(tokens)
+
+    def _confirm_delete(self, rows: list, title_of, note: str = "") -> bool:
+        n = len(rows)
+        names = "\n".join(f"• {title_of(r)}" for r in rows[:8]) + (f"\n… and {n - 8} more" if n > 8 else "")
+        return QMessageBox.warning(
+            self, f"Delete {plural(n, self.noun)}?",
+            f"{'This' if n == 1 else 'These'} will be deleted, with {'its' if n == 1 else 'their'} milestones "
+            f"and reminders:\n\n{names}\n\n{note + chr(10) + chr(10) if note else ''}A backup is saved first, so "
+            "you can undo this in Data & Settings → Import & backups → Restore previous data.",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) == QMessageBox.Yes
+
+    def _backup_before_delete(self) -> None:
+        try:
+            self.svc.db.backup("before-delete")
+        except (OSError, sqlite3.Error):
+            pass  # deleting is still allowed; Activity History keeps a record of what was removed
+
+    def add(self): ...
+    def edit(self): ...
+    def delete(self): ...
+
+
+class EQPage(TablePage):
+    title = "EQ Positions"
+    subtitle = ("Expatriate Quota positions: EQ expiry = FMI approval + 2 years · EQ notice 7 months before · "
+                "blackout 6 months before")
+    filter_specs = [
+        ("status", "All EQ statuses", "EQ status", R.EQ_STATUSES),
+        ("renewal", "All renewal states", "Renewal", R.LIFECYCLES),
+        ("occupancy", "Filled and vacant", "Expat", [("Vacant only", R.VACANT)]),
+    ]
+    empty_message = ("Import your Excel tracker in Data & Settings → Import & backups, or click "
+                     "“+ Add EQ position”.")
+    noun = "EQ position"
+
+    def __init__(self, svc, tokens):
+        cols = [
+            Column("S/N", lambda r: r.rec.sn, "int", width=60),
+            Column("EQ position title", lambda r: r.rec.title, width=300),
+            Column("EQ status", lambda r: r.calc.status, "pill",
+                   "On Track → Heads-up (8 mo) → EQ Notify (7 mo) → EQ Blackout (6 mo) → EQ Expired", 130),
+            Column("Renewal", lambda r: r.calc.lifecycle, "pill",
+                   "Renewable · Final term (active, cannot be renewed once expired) · "
+                   "Expired – renewable · Expired – non-renewable", 180),
+            Column("Expat", lambda r: r.expat or R.VACANT, "text",
+                   "Who holds the position, from the CERPAC page (Vacant if no CERPAC is linked)", 170),
+            Column("First grant", lambda r: r.rec.first_grant, "date", width=115),
+            Column("FMI approval", lambda r: r.rec.fmi_approval, "date",
+                   "Most recent FMI approval. Use 'Update FMI approval' to change it for selected rows", 120),
+            Column("EQ expiry", lambda r: r.calc.expiry, "date", "FMI approval + 2 years", 115, True),
+            Column("EQ notification", lambda r: r.calc.eq_notification, "date", "EQ expiry − 7 months", 125, True),
+            Column("Blackout date", lambda r: r.calc.blackout_date, "date",
+                   "EQ expiry − 6 months: EQ unavailable for new expat or CERPAC renewal", 120, True),
+            Column("Blackout", lambda r: r.calc.blackout, "pill", "Closed when EQ expiry ≤ today + 6 months", 100),
+            Column("Heads-up", lambda r: r.calc.lead_to_blackout, "date",
+                   "EQ expiry − 8 months (2 months before blackout)", 115, True),
+            Column("Lifespan end", lambda r: r.calc.validity, "date",
+                   "First grant + maximum EQ lifespan (Data & Settings → Preferences)", 120),
+            Column("Shelf life (mo)", lambda r: r.calc.shelf_life_months if r.calc.expiry else "", "int",
+                   "Remaining whole months incl. renewal (to EQ expiry if final term, else to lifespan end)", 115,
+                   fmt=lambda v: _shelf(v)),
+            Column("Notes", lambda r: r.rec.notes, width=240),
+        ]
+        super().__init__(svc, tokens, cols)
+
+    def _buttons(self, bar):
+        fmi = self._selection_button(QPushButton("Update FMI approval…"))
+        fmi.setToolTip("Set the most recent FMI approval date for the selected positions; the EQ expiry and "
+                       "notices recalculate automatically")
+        fmi.setCursor(Qt.PointingHandCursor)
+        fmi.clicked.connect(self.update_fmi)
+        bar.addWidget(fmi)
+        super()._buttons(bar)
+
+    def rows(self) -> list[EQRow]:
+        return self.svc.eq_rows
+
+    def add(self):
+        cid = self.require_client("add an EQ position")
+        if cid is None:
+            return
+        self._open(EQPosition(None, self.svc.db.next_sn("eq_positions", cid), "", None, None, client_id=cid))
+
+    def edit(self):
+        sel = self._selected("click Edit")
+        if sel:
+            self._open(sel[0].rec)
+
+    def _open(self, rec: EQPosition):
+        db = self.svc.db
+        holder = next((r.expat for r in self.svc.eq_rows if rec.id is not None and r.rec.id == rec.id), "")
+        dlg = EQDialog(rec, self.svc.today, self.svc.lifespan_years, self,
+                       sn_owner=lambda sn: db.sn_taken("eq_positions", sn, rec.client_id, rec.id), holder=holder)
+        if dlg.exec():
+            saved = dlg.result_record()
+            db.save_eq(saved)
+            self.data_changed.emit()
+            self.message.emit(f"{'Saved' if rec.id else 'Added'} EQ position {saved.title}.")
+
+    def update_fmi(self):
+        sel = self._selected("click Update FMI approval")
+        if not sel:
+            return
+        dlg = FmiUpdateDialog([r.rec for r in sel], self.svc.today, self.svc.lifespan_years, self)
+        if dlg.exec():
+            self.svc.db.set_fmi_approval([r.rec.id for r in sel], dlg.value())
+            self.data_changed.emit()
+            self.message.emit(f"FMI approval updated on {plural(len(sel), 'EQ position')}.")
+
+    def delete(self):
+        sel = self._selected("click Delete")
+        if sel and self._confirm_delete(sel, lambda r: f"{r.rec.title} ({r.expat or R.VACANT})",
+                                        "CERPACs on these positions are kept and show “No EQ position”."):
+            self._backup_before_delete()
+            self.svc.db.delete_eq([r.rec.id for r in sel])
+            self.data_changed.emit()
+            self.message.emit(f"Deleted {plural(len(sel), 'EQ position')}.")
+
+
+class CerpacPage(TablePage):
+    title = "CERPAC"
+    subtitle = ("One CERPAC per expat, linked to the EQ position they hold · notices 4 months and 1 month before "
+                "CERPAC expiry")
+    filter_specs = [
+        ("status", "All CERPAC statuses", "CERPAC status", R.CERPAC_STATUSES),
+        ("eq_status", "All EQ statuses", "EQ status", R.EQ_STATUSES + [R.NO_EQ_POSITION]),
+    ]
+    empty_message = ("Import your Excel tracker in Data & Settings → Import & backups (each expat on the EQ & CERPAC "
+                     "sheet becomes a CERPAC), or click “+ Add CERPAC”.")
+    noun = "CERPAC"
+
+    def __init__(self, svc, tokens):
+        cols = [
+            Column("S/N", lambda r: r.rec.sn, "int", width=60),
+            Column("Expat", lambda r: r.rec.expat or "(name not set)", width=220),
+            Column("EQ position", lambda r: r.position, "text", "The EQ position this expat holds", 290),
+            Column("CERPAC expiry", lambda r: r.rec.cerpac_expiry, "date", width=120, red_if_past=True),
+            Column("Expires in", lambda r: _days_left(svc, r.rec.cerpac_expiry), "int", width=105, fmt=_days_text),
+            Column("CERPAC status", lambda r: r.calc.status, "pill",
+                   "Valid → 4-month notice → 1-month notice → CERPAC Expired", 140),
+            Column("CERPAC notice 1", lambda r: r.calc.notification, "date", "CERPAC expiry − 4 months", 130, True),
+            Column("CERPAC notice 2", lambda r: r.calc.final_notification, "date", "CERPAC expiry − 1 month",
+                   130, True),
+            Column("EQ status", lambda r: r.eq_status, "pill",
+                   "Status of the linked EQ position: no CERPAC renewal on an EQ in blackout or expired", 130),
+            Column("EQ expiry", lambda r: r.eq.calc.expiry if r.eq else None, "date",
+                   "Expiry of the linked EQ position", 115, True),
+            Column("EQ blackout", lambda r: r.eq.calc.blackout_date if r.eq else None, "date",
+                   "From this date the EQ is unavailable for CERPAC renewal", 120, True),
+            Column("Notes", lambda r: r.rec.notes, width=240),
+        ]
+        super().__init__(svc, tokens, cols)
+
+    def rows(self) -> list[CerpacRow]:
+        return self.svc.cerpac_rows
+
+    def add(self):
+        cid = self.require_client("add a CERPAC")
+        if cid is None:
+            return
+        self._open(Cerpac(None, self.svc.db.next_sn("cerpacs", cid), "", client_id=cid))
+
+    def edit(self):
+        sel = self._selected("click Edit")
+        if sel:
+            self._open(sel[0].rec)
+
+    def _open(self, rec: Cerpac):
+        db = self.svc.db
+        positions = []
+        for r in self.svc.eq_rows:
+            if r.rec.client_id != rec.client_id:
+                continue
+            others = [c.rec.expat for c in self.svc.cerpac_rows if c.rec.eq_id == r.rec.id and c.rec.id != rec.id]
+            positions.append((r.rec.id, f"#{r.rec.sn or '-'}  {r.rec.title}", r.calc, " / ".join(others)))
+        dlg = CerpacDialog(rec, self.svc.today, positions, self,
+                           sn_owner=lambda sn: db.sn_taken("cerpacs", sn, rec.client_id, rec.id))
+        if dlg.exec():
+            saved = dlg.result_record()
+            db.save_cerpac(saved)
+            self.data_changed.emit()
+            self.message.emit(f"{'Saved' if rec.id else 'Added'} CERPAC for {saved.expat}.")
+
+    def delete(self):
+        sel = self._selected("click Delete")
+        if sel and self._confirm_delete(sel, lambda r: f"{r.rec.expat or '(name not set)'} ({r.position})",
+                                        "Their EQ positions are kept and become vacant."):
+            self._backup_before_delete()
+            self.svc.db.delete_cerpac([r.rec.id for r in sel])
+            self.data_changed.emit()
+            self.message.emit(f"Deleted {plural(len(sel), 'CERPAC')}.")
+
+
+class AlertsPage(TablePage):
+    title = "Milestones"
+    subtitle = ("Every EQ and CERPAC milestone with its date and what to do · mark items in progress or done to "
+                "stop reminders")
+    open_record = Signal(str, object)  # page key, filters: double-click jumps to the record
+    filter_specs = [
+        ("state", "All states", "State",
+         [("Due now + upcoming", (R.STATE_DUE, R.STATE_UPCOMING))] + R.EVENT_STATES),
+        ("type", "All types", "Type", [("EQ", R.SRC_EQ), ("CERPAC", R.SRC_CERPAC)]),
+        ("milestone", "All milestones", "Milestone",
+         [R.EV_EQ_NOTIFY, R.EV_HEADS_UP, R.EV_BLACKOUT, R.EV_EXPIRY, R.EV_CERPAC_NOTIFY, R.EV_CERPAC_FINAL_NOTIFY,
+          R.EV_CERPAC_EXPIRY]),
+        ("action", "All actions", "Action", list(ACTION_STATUSES)),
+    ]
+    empty_message = "Milestones appear here once you add EQ positions or CERPACs."
+    noun = "milestone"
+
+    def __init__(self, svc, tokens):
+        statuses: dict[str, str] = {}
+        columns = _event_columns(svc)
+        columns.insert(2, Column(
+            "Action", lambda e: statuses.get(matter_key(e), STATUS_NOT_STARTED), "pill",
+            "Not started · In progress (stops escalation) · Done (stops all emails). Applies to every milestone "
+            "of the same expiry.", 110))
+        super().__init__(svc, tokens, columns)
+        self._statuses = statuses
+        self.apply_filters({"state": (R.STATE_DUE, R.STATE_UPCOMING)})
+
+    def apply_filters(self, filters: dict) -> None:
+        super().apply_filters(filters or {"state": (R.STATE_DUE, R.STATE_UPCOMING)})
+
+    def _buttons(self, bar):
+        for text, status, name, tip in (
+                ("Reset", STATUS_NOT_STARTED, "Ghost", "Set the selected items back to Not started"),
+                ("Mark in progress", STATUS_IN_PROGRESS, "", "Work has started: stops escalation emails"),
+                ("Mark done", STATUS_DONE, "Primary", "Finished: stops every email for these items")):
+            b = self._selection_button(QPushButton(text))
+            if name:
+                b.setObjectName(name)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, s=status: self._set_status(s))
+            bar.addWidget(b)
+
+    def edit(self):
+        """Enter / double-click: open the EQ position or CERPAC this milestone belongs to."""
+        sel = self.table.selected_rows()
+        if sel:
+            e = sel[0]
+            if e.source == R.SRC_CERPAC:
+                self.open_record.emit("cerpac", {"search": e.person})
+            else:
+                self.open_record.emit("eq", {"search": e.position})
+
+    def delete(self):  # milestones are calculated, not stored
+        pass
+
+    def _set_status(self, status: str) -> None:
+        sel = self._selected("choose an action")
+        if not sel:
+            return
+        done = set()
+        for e in sel:
+            m = matter_key(e)
+            if m not in done:
+                done.add(m)
+                expiry = (e.anchor or e.when).strftime("%d-%b-%Y")
+                self.svc.db.set_matter_status(m, status, f"{e.source} {e.position} / {e.person} (expires {expiry})")
+        self.refresh()
+        self.message.emit(f"{plural(len(done), 'item')} marked “{status}”.")
+
+    def rows(self):
+        return self.svc.events
+
+    def refresh(self):
+        self._statuses.clear()
+        self._statuses.update(self.svc.db.matter_statuses())
+        super().refresh()
+        self.table.sortByColumn(0, Qt.AscendingOrder)
+
+
+# --- Data & settings --------------------------------------------------------
+
+class DataPage(Page):
+    title = "Data & Settings"
+    subtitle = "Clients and teams · import, export and backups · reminder rules · preferences"
+    theme_changed = Signal(str)
+    client_chosen = Signal(object)  # client id: the whole app switches to it
+    open_notifications = Signal()
+
+    def __init__(self, svc, tokens):
+        super().__init__(svc, tokens)
+        self.svc = svc
+        self.tokens = tokens
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        inner.setObjectName("Content")
+        scroll.setWidget(inner)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(24, 20, 24, 24)
+        lay.setSpacing(16)
+
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(self._create_clients_tab(svc), "Clients")
+        self.tabs.addTab(self._create_backups_tab(svc), "Import && backups")  # "&&" shows a literal "&"
+        self.tabs.addTab(self._create_reminder_rules_tab(svc), "Reminder rules")
+        self.tabs.addTab(self._create_preferences_tab(svc), "Preferences")
+        self.tabs.addTab(self._create_rules_tab(svc), "Business rules")
+        lay.addWidget(self.tabs)
+        lay.addStretch()
+
+    def apply_filters(self, filters: dict) -> None:
+        """Navigation target: {"tab": "<tab title>"} opens that tab."""
+        wanted = filters.get("tab")
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i).replace("&&", "&") == wanted:
+                self.tabs.setCurrentIndex(i)
+
+    def _create_clients_tab(self, svc) -> QWidget:
+        """Clients tab: pick a client (dropdown when there are several), then manage its team."""
+        from ..client_manager import ClientManager
+
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+        self.client_mgr = ClientManager(svc.db)
+        self._client_id: int | None = None
+
+        card = Card()
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(_title("Client"))
+        self.client_picker = QComboBox()
+        self.client_picker.setMinimumWidth(340)
+        self.client_picker.setPlaceholderText("Select a client…")
+        self.client_picker.setToolTip("Choose the client whose team you want to see and manage")
+        self.client_picker.currentIndexChanged.connect(self._client_selected)
+        self.client_single = QLabel()
+        self.client_single.setObjectName("ClientName")
+        head.addWidget(self.client_picker)
+        head.addWidget(self.client_single)
+        head.addStretch()
+        new_btn = QPushButton("+  New client")
+        new_btn.setObjectName("Primary")
+        new_btn.clicked.connect(self._add_client)
+        self.edit_client_btn = QPushButton("Edit client")
+        self.edit_client_btn.clicked.connect(self._edit_client)
+        self.archive_client_btn = QPushButton("Archive client")
+        self.archive_client_btn.setObjectName("Danger")
+        self.archive_client_btn.setToolTip("Hide this client, its records and its reminders. You can restore it "
+                                           "later with “Archived clients…”.")
+        self.archive_client_btn.clicked.connect(self._archive_client)
+        self.archived_btn = QPushButton("Archived clients…")
+        self.archived_btn.setObjectName("Ghost")
+        self.archived_btn.setToolTip("Restore a client you archived earlier")
+        self.archived_btn.clicked.connect(self._restore_client)
+        for b in (self.archived_btn, self.edit_client_btn, self.archive_client_btn, new_btn):
+            b.setCursor(Qt.PointingHandCursor)
+            head.addWidget(b)
+        card.body.addLayout(head)
+        self.client_summary = _muted("")
+        self.client_warning = QLabel()
+        self.client_warning.setObjectName("Warning")
+        self.client_warning.setWordWrap(True)
+        card.body.addWidget(self.client_summary)
+        card.body.addWidget(self.client_warning)
+        self.clients_empty = EmptyState("No clients yet",
+                                        "Click “+ New client” to add your first client, then add its team members.")
+        card.body.addWidget(self.clients_empty)
+        lay.addWidget(card)
+
+        self.team_card = Card()
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.team_title = _title("Team members")
+        head.addWidget(self.team_title)
+        head.addStretch()
+        self.edit_member_btn = QPushButton("Edit")
+        self.edit_member_btn.clicked.connect(self._edit_client_user)
+        self.remove_member_btn = QPushButton("Remove")
+        self.remove_member_btn.setObjectName("Danger")
+        self.remove_member_btn.clicked.connect(self._remove_client_user)
+        add_member = QPushButton("+  Add team member")
+        add_member.setObjectName("Primary")
+        add_member.clicked.connect(self._add_client_user)
+        for b in (self.edit_member_btn, self.remove_member_btn, add_member):
+            b.setCursor(Qt.PointingHandCursor)
+            head.addWidget(b)
+        self.team_card.body.addLayout(head)
+        self.team_card.body.addWidget(_muted(
+            "The same reminder rules apply to every client: the Owner gets each notice first. If an item is still "
+            "not started, it is escalated to Managers and then Partners. Double-click a member to edit."))
+        self.users_model = RowTableModel([
+            Column("Name", lambda u: u.name or "—", width=200),
+            Column("Email", lambda u: u.email, width=260),
+            Column("Role", lambda u: u.role, "pill", width=110),
+            Column("Receives", lambda u: ROLE_HELP.get(u.role, ""), width=330),
+            Column("Status", lambda u: "Active" if u.active else "Paused", "pill", width=100),
+        ], self.tokens, lambda: svc.today)
+        self.users_table = DataTable(self.users_model, self.tokens, "Team members")
+        self.users_table.setMinimumHeight(260)
+        self.users_table.activated.connect(lambda _: self._edit_client_user())
+        self.users_table.delete_pressed.connect(self._remove_client_user)
+        self.users_empty = EmptyState("No team members yet",
+                                      "Click “+ Add team member”. Start with the Owner — they receive every "
+                                      "reminder for this client.")
+        self.team_card.body.addWidget(self.users_table)
+        self.team_card.body.addWidget(self.users_empty)
+        lay.addWidget(self.team_card)
+        lay.addStretch()
+        self._reload_clients()
+        return tab
+
+    def _reload_clients(self, select_id: int | None = None) -> None:
+        """Refill the client dropdown (keeping or moving the selection) and the team list."""
+        clients = self.client_mgr.get_clients()
+        keep = select_id if select_id is not None else self._client_id
+        self.client_picker.blockSignals(True)
+        self.client_picker.clear()
+        for c in clients:
+            n = len(self.client_mgr.db.client_users(c.id, active_only=False))
+            label = c.name + (f"  ·  {c.industry}" if c.industry else "")
+            self.client_picker.addItem(f"{label}  ·  {n} member{'s' if n != 1 else ''}", c.id)
+        idx = self.client_picker.findData(keep)
+        self.client_picker.setCurrentIndex(idx if idx >= 0 else (0 if clients else -1))
+        self.client_picker.blockSignals(False)
+
+        has = bool(clients)
+        self.archived_btn.setVisible(bool(self.client_mgr.db.archived_clients()))
+        self.client_picker.setVisible(len(clients) > 1)
+        self.client_single.setVisible(len(clients) == 1)
+        if len(clients) == 1:
+            c = clients[0]
+            self.client_single.setText(c.name + (f"  ·  {c.industry}" if c.industry else ""))
+        self.edit_client_btn.setEnabled(has)
+        self.archive_client_btn.setEnabled(has)
+        self.clients_empty.setVisible(not has)
+        self.client_summary.setVisible(has)
+        self.team_card.setVisible(has)
+        self._client_id = self.client_picker.currentData() if has else None
+        self._refresh_users_table()
+
+    def _client_selected(self) -> None:
+        self._client_id = self.client_picker.currentData()
+        self._refresh_users_table()
+        self.client_chosen.emit(self._client_id)
+
+    def _current_client(self):
+        return self.client_mgr.db.get_client(self._client_id) if self._client_id is not None else None
+
+    def _refresh_users_table(self) -> None:
+        client = self._current_client()
+        users = self.client_mgr.db.client_users(client.id, active_only=False) if client else []
+        self.users_model.set_rows(users)
+        self.users_table.setVisible(bool(users))
+        self.users_empty.setVisible(not users)
+        self.edit_member_btn.setEnabled(bool(users))
+        self.remove_member_btn.setEnabled(bool(users))
+        if not client:
+            self.client_warning.setVisible(False)
+            return
+        self.team_title.setText(f"Team members · {client.name}")
+        active = [u for u in users if u.active]
+        counts = {r: sum(1 for u in active if u.role == r) for r in ROLES}
+        self.client_summary.setText("Active team: " + " · ".join(
+            f"{n} {r}{'s' if n != 1 else ''}" for r, n in counts.items()))
+        self.client_warning.setText("" if counts["Owner"] else
+                                    "No active Owner yet — reminders for this client have no first recipient. "
+                                    "Add an Owner in Team members below.")
+        self.client_warning.setVisible(not counts["Owner"])
+
+    def _client_dialog(self, client) -> ClientDialog:
+        db = self.client_mgr.db
+        everyone = db.clients(active_only=False)
+        archived = [c.name for c in everyone if c.status == "archived"]
+        return ClientDialog(client, [c.name for c in everyone if c.status != "archived"],
+                            [c.industry for c in everyone if c.industry], self, archived_names=archived)
+
+    def _add_client(self) -> None:
+        dlg = self._client_dialog(None)
+        if not dlg.exec():
+            return
+        name, industry = dlg.values()
+        try:
+            new_id = self.client_mgr.add_client(name, industry)
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, "Client already exists", f"A client called '{name}' already exists.")
+            return
+        except sqlite3.Error as e:
+            QMessageBox.critical(self, "Could not add the client", f"The client was not saved.\n\nDetails: {e}")
+            return
+        self._reload_clients(select_id=new_id)
+        self.client_chosen.emit(new_id)
+        self.message.emit(f"Client '{name}' added.")
+        if QMessageBox.question(self, "Add the Owner?",
+                                f"'{name}' was added. Add its Owner (the person who receives every reminder) "
+                                "now?") == QMessageBox.StandardButton.Yes:
+            self._add_client_user()
+
+    def _edit_client(self) -> None:
+        client = self._current_client()
+        if not client:
+            return
+        dlg = self._client_dialog(client)
+        if not dlg.exec():
+            return
+        name, industry = dlg.values()
+        try:
+            self.client_mgr.db.update_client(client.id, name, industry)
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, "Client already exists", f"A client called '{name}' already exists.")
+            return
+        except sqlite3.Error as e:
+            QMessageBox.critical(self, "Could not update the client", f"Nothing was changed.\n\nDetails: {e}")
+            return
+        self._reload_clients()
+        self.client_chosen.emit(client.id)
+        self.message.emit(f"Client '{name}' saved.")
+
+    def _archive_client(self) -> None:
+        client = self._current_client()
+        if not client:
+            return
+        db = self.client_mgr.db
+        n = len(db.eq_positions(client.id))
+        if QMessageBox.question(
+                self, "Archive client?",
+                f"Archive '{client.name}'?\n\nThe client, its {plural(n, 'EQ position')} and its team are hidden "
+                "everywhere and no reminders are sent for it. Nothing is deleted: you can bring it back at any time "
+                "with “Archived clients…”.") != QMessageBox.StandardButton.Yes:
+            return
+        db.archive_client(client.id)
+        self._client_id = None
+        self._reload_clients()
+        self.client_chosen.emit(self._client_id)
+        self.message.emit(f"Client '{client.name}' archived.")
+
+    def _restore_client(self) -> None:
+        archived = self.client_mgr.db.archived_clients()
+        if not archived:
+            QMessageBox.information(self, "No archived clients", "There are no archived clients.")
+            return
+        labels = [c.name + (f"  ·  archived {c.archived_at[:10]}" if c.archived_at else "") for c in archived]
+        choice, ok = QInputDialog.getItem(self, "Archived clients", "Restore this client:", labels, 0, False)
+        if not ok:
+            return
+        client = archived[labels.index(choice)]
+        self.client_mgr.db.unarchive_client(client.id)
+        self._reload_clients(select_id=client.id)
+        self.client_chosen.emit(client.id)
+        self.message.emit(f"Client '{client.name}' restored.")
+
+    def _add_client_user(self) -> None:
+        clients = self.client_mgr.get_clients()
+        if not clients:
+            QMessageBox.information(self, "Add a client first",
+                                    "Team members belong to a client. Click “+ New client” first.")
+            return
+        db = self.client_mgr.db
+        current = self._client_id
+        has_owner = current is not None and any(u.role == "Owner" and u.active for u in db.client_users(current))
+        dlg = TeamMemberDialog(clients, current, None,
+                               lambda cid: {u.email for u in db.client_users(cid, active_only=False)},
+                               "Manager" if has_owner else "Owner", self)
+        if not dlg.exec():
+            return
+        email, name, role, _ = dlg.values()
+        try:
+            self.client_mgr.add_client_user(dlg.client_id, email, name, role)
+        except ValueError as e:
+            QMessageBox.warning(self, "Could not add the team member", str(e))
+            return
+        except sqlite3.Error as e:
+            QMessageBox.critical(self, "Could not add the team member", f"Nothing was saved.\n\nDetails: {e}")
+            return
+        self._reload_clients(select_id=dlg.client_id)
+        self.client_chosen.emit(dlg.client_id)
+        self.message.emit(f"{name or email} added as {role}.")
+
+    def _selected_member(self, action: str):
+        rows = self.users_table.selected_rows()
+        if not rows:
+            QMessageBox.information(self, "Select a team member", f"Click a team member in the list to {action} "
+                                                                   "them.")
+            return None
+        return rows[0]
+
+    def _edit_client_user(self) -> None:
+        member = self._selected_member("edit")
+        if not member:
+            return
+        dlg = TeamMemberDialog(self.client_mgr.get_clients(), member.client_id, member, parent=self)
+        if not dlg.exec():
+            return
+        _, name, role, active = dlg.values()
+        try:
+            self.client_mgr.update_client_user(member.id, role, name, active)
+        except (sqlite3.Error, ValueError) as e:
+            QMessageBox.critical(self, "Could not save the team member", f"Nothing was changed.\n\nDetails: {e}")
+            return
+        self._refresh_users_table()
+        self.data_changed.emit()
+        self.message.emit(f"{name or member.email} saved.")
+
+    def _remove_client_user(self) -> None:
+        member = self._selected_member("remove")
+        if not member:
+            return
+        who = member.name or member.email
+        extra = ""
+        if member.role == "Owner" and member.active and not any(
+                u.role == "Owner" and u.active and u.id != member.id
+                for u in self.client_mgr.db.client_users(member.client_id)):
+            extra = ("\n\nThey are the only active Owner: reminders for this client will not be sent until "
+                     "another Owner is added. To stop their emails for a while instead, edit them and untick "
+                     "“Active”.")
+        if QMessageBox.question(self, "Remove team member?",
+                                f"Remove {who} ({member.role}) from this client?{extra}"
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        self.client_mgr.db.delete_client_user(member.id)
+        self._reload_clients()
+        self.data_changed.emit()
+        self.message.emit(f"{who} removed.")
+
+    # kind -> (type, when it is sent); countdown kinds get "N, N and N days before …" from the settings.
+    _RULE_TIMING = {
+        R.EV_EQ_NOTIFY: (R.SRC_EQ, "Once, 7 months before EQ expiry"),
+        R.EV_CERPAC_NOTIFY: (R.SRC_CERPAC, "Once, 4 months before CERPAC expiry"),
+        R.EV_CERPAC_FINAL_NOTIFY: (R.SRC_CERPAC, "Once, 1 month before CERPAC expiry"),
+        R.EV_EXPIRY: (R.SRC_EQ, "the EQ expiry date"),
+        R.EV_CERPAC_EXPIRY: (R.SRC_CERPAC, "the CERPAC expiry date"),
+        R.EV_BLACKOUT: (R.SRC_EQ, "the blackout start (6 months before EQ expiry)"),
+        R.EV_HEADS_UP: (R.SRC_EQ, "the heads-up date (8 months before EQ expiry)"),
+    }
+
+    def _create_reminder_rules_tab(self, svc) -> QWidget:
+        """Read-only summary of every reminder and escalation as currently configured on the Notifications page."""
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+
+        card = Card()
+        head = QHBoxLayout()
+        head.addWidget(_title("Reminder rules"))
+        head.addStretch()
+        edit = QPushButton("Change in Notifications…")
+        edit.setCursor(Qt.PointingHandCursor)
+        edit.clicked.connect(self.open_notifications.emit)
+        head.addWidget(edit)
+        card.body.addLayout(head)
+        self.rules_summary = _muted("")
+        card.body.addWidget(self.rules_summary)
+        self.rules_model = RowTableModel([
+            Column("Type", lambda r: r[0], "pill", width=90),
+            Column("Email", lambda r: r[1], width=250),
+            Column("When it is sent", lambda r: r[2], width=330),
+            Column("Sent to", lambda r: r[3], width=130),
+            Column("Copied to", lambda r: r[4], width=170),
+            Column("Status", lambda r: r[5], "pill", width=90),
+        ], self.tokens, lambda: svc.today)
+        self.rules_table = DataTable(self.rules_model, self.tokens, "Reminder rules")
+        self.rules_table.setSortingEnabled(False)
+        self.rules_table.proxy.sort(-1)  # keep the rules in their logical order
+        self.rules_table.setMinimumHeight(560)
+        card.body.addWidget(self.rules_table)
+        card.body.addWidget(_muted(
+            "Every client uses the same rules; each client's emails go to that client's own team. Marking an item "
+            "'In progress' on the Milestones page stops its escalation; 'Done' stops every email for it."))
+        lay.addWidget(card)
+        lay.addStretch()
+        return tab
+
+    def _refresh_reminder_rules(self) -> None:
+        db = self.svc.db
+        on = db.get_setting("notify_enabled") == "1"
+        kinds = {k.strip() for k in db.get_setting("notify_kinds").split(",") if k.strip()}
+        days = sorted(N.parse_thresholds(db.get_setting("notify_thresholds")), reverse=True)
+        countdown = (", ".join(map(str, days[:-1])) + f" and {days[-1]}" if len(days) > 1 else str(days[0]))
+        rows = []
+        for kind in N.ALERT_KINDS:
+            src, when = self._RULE_TIMING[kind]
+            if kind not in R.NOTICE_KINDS:
+                when = f"{countdown} days before {when}"
+            rows.append((src, kind, when, "Owners", "—", "On" if on and kind in kinds else "Off"))
+        esc_on = on and db.get_setting("escalate_enabled") == "1"
+        steps = N.escalation_days(db)
+        for stage, (label, to, cc) in {1: ("Second reminder", "Owners", "—"),
+                                       2: ("Escalation to Manager", "Managers", "Owners"),
+                                       3: ("Escalation to Partner", "Partners", "Owners, Managers")}.items():
+            d = steps[stage]
+            rows.append(("All", label, f"{d} days after the first email, if still Not started" if d else
+                         "Switched off", to, cc, "On" if esc_on and d else "Off"))
+        self.rules_model.set_rows(rows)
+        self.rules_summary.setText(
+            "Automatic emails are ON." if on else
+            "Automatic emails are OFF, so nothing below is sent until you turn them on in Notifications.")
+
+    def _create_backups_tab(self, svc) -> QWidget:
+        """Create Backups & Import/Export tab."""
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+        row = QHBoxLayout()
+        row.setSpacing(16)
+
+        imp = Card()
+        imp.body.addWidget(_title("Import Excel tracker"))
+        imp.body.addWidget(_muted(
+            "Loads the 'EQ & CERPAC Tracker' sheet from a workbook into the client selected in "
+            "the sidebar. If that client already has data, you see what will change first, then choose to update "
+            "and add, or to replace. A backup is saved first, so you can always go back."))
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        b = QPushButton("Choose workbook…")
+        b.setObjectName("Primary")
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(self.import_excel)
+        btns.addWidget(b)
+        btns.addStretch()
+        imp.body.addLayout(btns)
+        imp.body.addStretch()
+
+        exp = Card()
+        exp.body.addWidget(_title("Export to Excel"))
+        exp.body.addWidget(_muted(
+            "Writes the selected client's records to both sheets in the original column layout, with live Excel "
+            "formulas so the file keeps recalculating in Excel."))
+        b2 = QPushButton("Export workbook…")
+        b2.setCursor(Qt.PointingHandCursor)
+        b2.clicked.connect(self.export_excel)
+        exp.body.addWidget(b2, 0, Qt.AlignLeft)
+        exp.body.addStretch()
+        row.addWidget(imp, 1)
+        row.addWidget(exp, 1)
+        lay.addLayout(row)
+
+        bak = Card()
+        bak.body.addWidget(_title("Backups"))
+        bak.body.addWidget(_muted(
+            f"A backup of all clients is saved automatically once a day when the app opens, and before every "
+            f"import, delete and restore. The latest {svc.db.BACKUPS_KEPT} are kept."))
+        self.backup_status = _muted("")
+        bak.body.addWidget(self.backup_status)
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        now = QPushButton("Back up now")
+        now.clicked.connect(self.backup_now)
+        restore = QPushButton("Restore previous data…")
+        restore.clicked.connect(self.restore_backup)
+        folder = QPushButton("Open backups folder")
+        folder.setObjectName("Ghost")
+        folder.clicked.connect(self._open_backup_folder)
+        for w in (now, restore, folder):
+            w.setCursor(Qt.PointingHandCursor)
+            brow.addWidget(w)
+        brow.addStretch()
+        bak.body.addLayout(brow)
+        lay.addWidget(bak)
+        lay.addStretch()
+        return tab
+
+    def _refresh_backup_status(self) -> None:
+        backups = self.svc.db.backups()
+        if backups:
+            latest = self._backup_label(backups[0])
+            self.backup_status.setText(f"{plural(len(backups), 'backup')} available · latest: {latest}")
+        else:
+            self.backup_status.setText("No backups yet.")
+
+    @staticmethod
+    def _backup_label(p: Path) -> str:
+        parts = p.stem.split("-")  # tracker-YYYYMMDD-HHMMSS-reason
+        try:
+            when = datetime.strptime(parts[1] + parts[2], "%Y%m%d%H%M%S").strftime("%d %b %Y, %H:%M")
+        except (IndexError, ValueError):
+            return p.stem
+        reason = " ".join(parts[3:]) or "backup"
+        return f"{when}  ·  {reason.capitalize()}"
+
+    def backup_now(self) -> None:
+        try:
+            path = self.svc.db.backup("manual")
+        except (OSError, sqlite3.Error) as exc:
+            QMessageBox.critical(self, "Backup failed", f"The backup could not be saved.\n\nDetails: {exc}")
+            return
+        self._refresh_backup_status()
+        self.message.emit(f"Backup saved: {path.name}")
+
+    def _open_backup_folder(self) -> None:
+        folder = self.svc.db.backup_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _create_preferences_tab(self, svc) -> QWidget:
+        """Create Preferences tab."""
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+
+        st = Card()
+        st.body.addWidget(_title("General"))
+        form = QGridLayout()
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(12)
+        
+        lbl = QLabel("Theme")
+        lbl.setObjectName("FormLabel")
+        self.theme = QComboBox()
+        self.theme.addItems(["Light", "Dark"])
+        self.theme.setCurrentText(svc.db.get_setting("theme").title())
+        self.theme.currentTextChanged.connect(self._theme)
+        
+        self.theme.setAccessibleName("Theme")
+
+        lbl2 = QLabel("Dashboard milestone window")
+        lbl2.setObjectName("FormLabel")
+        self.window_spin = QSpinBox()
+        self.window_spin.setRange(7, 730)
+        self.window_spin.setSuffix(" days")
+        self.window_spin.setAccessibleName("Dashboard milestone window in days")
+        try:
+            self.window_spin.setValue(int(svc.db.get_setting("alert_window_days") or 90))
+        except ValueError:
+            self.window_spin.setValue(90)
+        self._window_timer = debounced(self, 600, lambda: self._window(self.window_spin.value()))
+        self.window_spin.valueChanged.connect(lambda _: self._window_timer.start())
+        window_hint = _muted("How far ahead the dashboard's “Upcoming milestones” looks by default.")
+
+        lbl4 = QLabel("Maximum EQ lifespan")
+        lbl4.setObjectName("FormLabel")
+        self.lifespan_spin = QSpinBox()
+        self.lifespan_spin.setRange(2, 10)
+        self.lifespan_spin.setSuffix(" years")
+        self.lifespan_spin.setAccessibleName("Maximum EQ lifespan in years")
+        self.lifespan_spin.setValue(svc.lifespan_years)
+        self.lifespan_spin.setToolTip("Counted from the first grant date. An EQ whose expiry reaches this "
+                                      "lifespan is in its final term and cannot be renewed.")
+        self._lifespan_timer = debounced(self, 600, lambda: self._lifespan(self.lifespan_spin.value()))
+        self.lifespan_spin.valueChanged.connect(lambda _: self._lifespan_timer.start())
+        lifespan_hint = _muted("From the first grant. Drives the Renewal column on the EQ Positions page "
+                               "(renewable, final term or non-renewable).")
+        lbl3 = QLabel("Data file")
+        lbl3.setObjectName("FormLabel")
+        path = QLabel(svc.db.path)
+        path.setObjectName("Muted")
+        path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        form.addWidget(lbl, 0, 0)
+        form.addWidget(self.theme, 0, 1)
+        form.addWidget(lbl2, 1, 0)
+        form.addWidget(self.window_spin, 1, 1)
+        form.addWidget(window_hint, 1, 2)
+        form.addWidget(lbl4, 2, 0)
+        form.addWidget(self.lifespan_spin, 2, 1)
+        form.addWidget(lifespan_hint, 2, 2)
+        form.addWidget(lbl3, 3, 0)
+        form.addWidget(path, 3, 1, 1, 2)
+        form.setColumnStretch(2, 1)
+        st.body.addLayout(form)
+        lay.addWidget(st)
+        lay.addStretch()
+        return tab
+
+    def _create_rules_tab(self, svc) -> QWidget:
+        """Create Rules tab."""
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+
+        rules = Card()
+        rules.body.addWidget(_title("Business rules"))
+        self.rules_text = QLabel()
+        self.rules_text.setObjectName("Muted")
+        self.rules_text.setWordWrap(True)
+        self.rules_text.setTextFormat(Qt.RichText)
+        rules.body.addWidget(self.rules_text)
+        lay.addWidget(rules)
+        lay.addStretch()
+        return tab
+
+    def _theme(self, text: str) -> None:
+        self.svc.db.set_setting("theme", text.lower())
+        self.theme_changed.emit(text.lower())
+
+    def _window(self, value: int) -> None:
+        if self.svc.db.get_setting("alert_window_days") == str(value):
+            return
+        self.svc.db.set_setting("alert_window_days", str(value))
+        self.data_changed.emit()
+        self.message.emit(f"Dashboard milestone window set to {value} days.")
+
+    def _lifespan(self, value: int) -> None:
+        old = self.svc.lifespan_years
+        if old == value:
+            return
+        self.svc.db.set_setting("quota_lifespan_years", str(value))
+        self.svc.db.log_activity("Edited", detail="Business rule changed", field="maximum EQ lifespan",
+                                 old_value=f"{old} years", new_value=f"{value} years")
+        self.data_changed.emit()
+        self.message.emit(f"Maximum EQ lifespan set to {value} years; renewal states recalculated.")
+
+    def refresh(self) -> None:
+        n = self.svc.lifespan_years
+        if self.lifespan_spin.value() != n and not self._lifespan_timer.isActive():
+            self.lifespan_spin.blockSignals(True)
+            self.lifespan_spin.setValue(n)
+            self.lifespan_spin.blockSignals(False)
+        self._refresh_reminder_rules()
+        self._refresh_backup_status()
+        rows = [
+            ("EQ expiry", "Most recent FMI approval + 2 years"),
+            ("EQ notification", "7 months before EQ expiry (email notice)"),
+            ("EQ blackout", "Closes 6 months before EQ expiry: no new expat or CERPAC renewal on the EQ"),
+            ("Heads-up", "8 months before EQ expiry (2 months before blackout)"),
+            ("CERPAC notifications", "4 months and 1 month before CERPAC expiry (email notices)"),
+            ("Lifespan end", f"First grant + {n} years (maximum EQ lifespan, set in Preferences)"),
+            ("Renewal", "Renewable if EQ expiry is before the lifespan end; otherwise Final term (active, "
+                        "cannot be renewed once expired). Expired records show Expired – renewable or "
+                        "Expired – non-renewable"),
+            ("Shelf life", "Whole months to the lifespan end (renewable) or to EQ expiry (final term)"),
+        ]
+        self.rules_text.setText("<table cellspacing='0' cellpadding='3'>" + "".join(
+            f"<tr><td style='padding-right:16px'><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>")
+        # Keep the Clients tab on the client chosen in the sidebar (and refresh member counts).
+        self._reload_clients(select_id=self.svc.client_id)
+
+    def import_excel(self) -> None:
+        cid = self.require_client("import a workbook")
+        if cid is None:
+            return
+        client = self.svc.client_name(cid)
+        path, _ = QFileDialog.getOpenFileName(self, f"Import Excel tracker into {client}", "",
+                                              "Excel workbook (*.xlsx *.xlsm)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            rep = import_workbook(path)
+        except ImportFailed as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Import not completed", str(exc))
+            return
+        except Exception as exc:  # unexpected parser failure: keep the app running, data untouched
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Import failed", "The workbook could not be read. Your current data has not "
+                                 f"been changed.\n\nDetails: {exc}")
+            return
+        QApplication.restoreOverrideCursor()
+
+        db = self.svc.db
+        source = Path(path).name
+        plan = plan_import(db.eq_positions(cid), rep.positions, db.cerpacs(cid), rep.cerpacs)
+        has_data = db.has_records(cid)
+        remove_missing = False
+        if not has_data:
+            box = QMessageBox(
+                QMessageBox.Question, "Import workbook?",
+                f"Import {plural(len(rep.positions), 'EQ position')} and {plural(len(rep.cerpacs), 'CERPAC')} "
+                f"from the '{rep.sheet}' sheet of {source} into {client}?\n\nEach expat on the sheet becomes a "
+                "CERPAC record linked to the EQ position they hold; rows marked Vacant become vacant positions."
+                + (f"\n\n{plural(len(rep.warnings), 'row')} need{'s' if len(rep.warnings) == 1 else ''} "
+                   "attention (missing or unusual dates). They are imported as they are; click 'Show Details' to "
+                   "see them, then fix them in the app or in Excel." if rep.warnings else ""),
+                QMessageBox.Yes | QMessageBox.Cancel, self)
+            box.button(QMessageBox.Yes).setText("Import")
+            if rep.warnings:
+                box.setDetailedText("\n".join(rep.warnings))
+            if box.exec() != QMessageBox.Yes:
+                return
+        if has_data:
+            if not plan.has_changes:
+                QMessageBox.information(self, "Already up to date",
+                                        f"Every record in {source} already matches {client}. Nothing was changed.")
+                return
+            lines = [f"Importing into {client}.",
+                     f"{source} contains {plural(len(rep.positions), 'EQ position')} and "
+                     f"{plural(len(rep.cerpacs), 'CERPAC')}.", "",
+                     f"EQ positions: {plan.count(NEW)} new, {plan.count(UPDATED)} updated, "
+                     f"{plan.count(UNCHANGED)} unchanged, {plan.count(NOT_IN_FILE)} in the app but not in this file.",
+                     f"CERPACs: {plan.count(NEW, CERPAC)} new, {plan.count(UPDATED, CERPAC)} updated, "
+                     f"{plan.count(UNCHANGED, CERPAC)} unchanged, {plan.count(NOT_IN_FILE, CERPAC)} in the app but "
+                     "not in this file.",
+                     "", "Update and add: apply changes and add new records. Records that are only in the app "
+                         "are kept, and notes added in the app are kept."]
+            if plan.not_in_file:
+                lines.append(f"Replace: the same, but also remove the {plural(plan.not_in_file, 'record')} that "
+                             f"{'is' if plan.not_in_file == 1 else 'are'} not in this file.")
+            lines += ["", "A backup is saved first, so you can undo this with 'Restore previous data'. "
+                          "Click 'Show Details' to see every change."]
+            box = QMessageBox(QMessageBox.Question, "Import into existing data", "\n".join(lines), parent=self)
+            update_btn = box.addButton("Update and add", QMessageBox.AcceptRole)
+            replace_btn = box.addButton("Replace", QMessageBox.DestructiveRole) if plan.not_in_file else None
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(update_btn)
+            box.setDetailedText("\n".join(c.describe() for c in plan.changes()))
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked not in (update_btn, replace_btn) or clicked is None:
+                return
+            remove_missing = clicked is replace_btn
+            if remove_missing and QMessageBox.warning(
+                    self, "Remove records?", f"{plural(plan.not_in_file, 'record')} (EQ positions and CERPACs) that "
+                    f"{'is' if plan.not_in_file == 1 else 'are'} not in {source} will be removed from the app. "
+                    "Continue?", QMessageBox.Yes | QMessageBox.Cancel,
+                    QMessageBox.Cancel) != QMessageBox.Yes:
+                return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            db.backup("before-import")
+            counts = apply_import(db, plan, remove_missing, source, client_id=cid)
+        except (sqlite3.Error, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Import failed", "The data could not be saved, so nothing was changed."
+                                 f"\n\nDetails: {exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.data_changed.emit()
+        def part(c: dict) -> str:
+            return (f"{c[NEW]} added, {c[UPDATED]} updated, {c[UNCHANGED]} unchanged"
+                    + (f", {c['Removed']} removed" if remove_missing else "")
+                    + (f", {c['Kept']} kept that are not in the file" if c["Kept"] else ""))
+        summary = f"EQ positions: {part(counts)}. CERPACs: {part(counts['CERPACs'])}."
+        self.message.emit(f"Imported {source}: {summary}")
+        done = QMessageBox(QMessageBox.Information, "Import complete",
+                           f"Imported {source} into {client}: {summary}\n\nEvery change is listed in Activity History."
+                           + (f"\n\n{plural(len(rep.warnings), 'row')} need{'s' if len(rep.warnings) == 1 else ''} "
+                              "attention: click 'Show Details' to see which." if rep.warnings else ""),
+                           parent=self)
+        if rep.warnings:
+            done.setDetailedText("\n".join(rep.warnings))
+        done.exec()
+
+    def restore_backup(self) -> None:
+        db = self.svc.db
+        backups = db.backups()
+        if not backups:
+            QMessageBox.information(self, "No backups yet", "Backups are saved automatically once a day and before "
+                                    "every import, delete and restore. You can also click “Back up now”.")
+            return
+        labels = [self._backup_label(p) for p in backups]
+        choice, ok = QInputDialog.getItem(self, "Restore previous data", "Restore all data as it was on:",
+                                          labels, 0, False)
+        if not ok:
+            return
+        source = backups[labels.index(choice)]
+        if QMessageBox.warning(self, "Restore this backup?",
+                               f"All clients' records, teams and settings will be replaced by the backup from "
+                               f"{choice.split('  ·  ')[0]}.\n\nThe current data is backed up first, so you can "
+                               "switch back if needed.",
+                               QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            db.backup("before-restore")
+            db.restore(source)
+        except (sqlite3.Error, OSError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Restore failed", f"The backup could not be restored. Nothing was changed."
+                                 f"\n\nDetails: {exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.data_changed.emit()
+        self.theme_changed.emit(db.get_setting("theme"))
+        QMessageBox.information(self, "Data restored", f"The data from {choice.split('  ·  ')[0]} has been restored.")
+
+    def export_excel(self) -> None:
+        cid = self.require_client("export a workbook")
+        if cid is None:
+            return
+        client = self.svc.client_name(cid)
+        safe = "".join(ch for ch in client if ch not in '\\/:*?"<>|').strip()
+        name = f"Expatriate Quota & CERPAC Tracker - {safe} {self.svc.today:%Y-%m-%d}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, f"Export {client} to Excel", name, "Excel workbook (*.xlsx)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            export_workbook(path, self.svc.db.eq_positions(cid), self.svc.db.cerpacs(cid), self.svc.lifespan_years)
+        except PermissionError:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export failed", "The file is open in another program (probably Excel). "
+                                 "Close it and try again.")
+            return
+        except OSError as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export failed", f"The file could not be saved.\n\nDetails: {exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.message.emit(f"Exported {client} to {Path(path).name}.")
+        box = QMessageBox(QMessageBox.Information, "Export complete", f"Saved to:\n{path}", parent=self)
+        open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Ok)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+
+# --- Activity History -------------------------------------------------------
+
+_ITEM_LABELS = {ITEM_EQ: "EQ position", ITEM_CERPAC: "CERPAC", ITEM_MILESTONE: "Milestone", ITEM_CLIENT: "Client",
+                ITEM_MEMBER: "Team member"}
+
+
+class ActivityHistoryPage(Page):
+    title = "Activity History"
+    subtitle = "Every addition, change, deletion, import and restore · newest first · read-only"
+    LIMIT = 2000
+
+    def __init__(self, svc, tokens):
+        super().__init__(svc, tokens)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 24)
+        lay.setSpacing(14)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.search = QLineEdit()
+        self.search.setObjectName("Search")
+        self.search.setPlaceholderText("Search by item, field, value, action or user…")
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Search activity")
+        self._search_timer = debounced(self, 250, self.refresh)
+        self.search.textChanged.connect(lambda _: self._search_timer.start())
+        bar.addWidget(self.search, 1)
+
+        self.kind = QComboBox()
+        self.kind.setAccessibleName("Filter activity by type")
+        for label, value in (("All changes", ""), ("EQ positions", ITEM_EQ), ("CERPACs", ITEM_CERPAC),
+                             ("Milestone status", ITEM_MILESTONE),
+                             ("Clients & teams", f"{ITEM_CLIENT},{ITEM_MEMBER}")):
+            self.kind.addItem(label, value)
+        self.kind.currentIndexChanged.connect(lambda _: self.refresh())
+        bar.addWidget(self.kind)
+        self.count = QLabel()
+        self.count.setObjectName("Muted")
+        bar.addWidget(self.count)
+        bar.addStretch()
+        lay.addLayout(bar)
+
+        columns = [
+            Column("Client", lambda r: svc.client_name(r["client_id"]) or "All clients", width=160),
+            Column("When", lambda r: _format_timestamp(r["at"]), width=150),
+            Column("By", lambda r: r["by_user"] or "—", width=110),
+            Column("Action", lambda r: r["action"], "pill", width=150),
+            Column("Type", lambda r: _ITEM_LABELS.get(r["item_type"], r["item_type"] or "—"), width=120),
+            Column("Item", lambda r: r["item_id"] or "—", width=240),
+            Column("Field", lambda r: (r["field"] or "").replace("_", " "), width=140),
+            Column("Old value", lambda r: r["old_value"] or "—", width=150),
+            Column("New value", lambda r: r["new_value"] or "—", width=150),
+            Column("Detail", lambda r: r["detail"] or "—", width=300),
+        ]
+        card = Card(padding=0)
+        self.model = RowTableModel(columns, tokens, lambda: svc.today)
+        self.table = DataTable(self.model, tokens, "Activity history")
+        self.table.setSortingEnabled(False)  # always newest first, as returned by the database
+        self.table.proxy.sort(-1)
+        self.empty = EmptyState("No activity yet", "Changes you make in the app are listed here.")
+        self.stack = QStackedLayout()
+        self.stack.addWidget(self.table)
+        self.stack.addWidget(self.empty)
+        card.body.addLayout(self.stack)
+        lay.addWidget(card, 1)
+
+    def refresh(self) -> None:
+        text = self.search.text().strip()
+        logs = self.svc.db.activity_logs(text, self.kind.currentData() or "", limit=self.LIMIT,
+                                         client_id=self.svc.client_id)
+        self.model.set_rows(list(logs))
+        self.table.setColumnHidden(0, self.svc.client_id is not None)
+        filtered = bool(text or self.kind.currentData())
+        self.count.setText(plural(len(logs), "entry", "entries")
+                           + (f" (latest {self.LIMIT})" if len(logs) >= self.LIMIT else ""))
+        if not logs:
+            self.empty.set_text("No matching entries" if filtered else "No activity yet",
+                                "Try a different search or filter." if filtered else
+                                "Additions, edits, deletions, imports and status changes are listed here.")
+        self.stack.setCurrentIndex(0 if logs else 1)
+
+    def set_tokens(self, tokens):
+        super().set_tokens(tokens)
+        self.table.set_tokens(tokens)
+
+
+def _format_timestamp(ts: str) -> str:
+    """ISO timestamp -> '23-Nov-2026 14:05'."""
+    try:
+        return datetime.fromisoformat(ts).strftime("%d-%b-%Y %H:%M")
+    except (ValueError, TypeError):
+        return ts or "—"
+
+
