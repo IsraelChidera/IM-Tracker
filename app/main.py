@@ -26,11 +26,13 @@ def _seed_if_empty(db: Database) -> None:
         return
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
     bundled = Path(getattr(sys, "_MEIPASS", base))
-    for candidate in (base / WORKBOOK_NAME, bundled / WORKBOOK_NAME, Path.cwd() / WORKBOOK_NAME):
+    candidates = [base / WORKBOOK_NAME, bundled / WORKBOOK_NAME, Path.cwd() / WORKBOOK_NAME,
+                  *sorted(base.glob("*Expatriate Quota*CERPAC Tracker*.xlsx"))]
+    for candidate in candidates:
         if candidate.exists():
             try:
                 rep = import_workbook(str(candidate))
-                db.replace_all(rep.positions)
+                db.replace_all(rep.positions, cerpacs=rep.cerpacs, permits=rep.permits)
             except Exception:  # first-run convenience only; the user can still import manually
                 log.exception("Auto-import of %s failed", candidate)
             return

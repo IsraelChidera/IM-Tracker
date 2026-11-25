@@ -29,7 +29,7 @@ A zip file containing:
 The first time you open the app, the dashboard shows three set-up steps with a button for each.
 
 1. **Add your client.** **Data & Settings → Clients → + New client**, then add its team: an **Owner** (receives every reminder) and any **Managers** and **Partners** (for escalations).
-2. **Import your Excel tracker.** **Data & Settings → Import & backups → Choose workbook…** and select your *Expatriate Quota & CERPAC Tracker* `.xlsx` file. The app reads the *EQ & CERPAC Tracker* sheet (other sheets in the workbook are ignored), shows how many EQ positions and CERPACs it found and asks you to confirm. Each row becomes an EQ position; the expat on the row (unless *Vacant*) becomes a CERPAC linked to that position. If some rows have missing, unreadable or unusual dates (for example 1926 instead of 2026), click **Show Details** to see exactly which rows to check.
+2. **Import your Excel tracker.** **Data & Settings → Import & backups → Choose workbook…** and select your *Expatriate Quota & CERPAC Tracker* `.xlsx` file. The app reads the *EQ & CERPAC Tracker*, *TWP* and *Business Visa* sheets (other sheets are ignored), shows how many records it found and asks you to confirm. Each row becomes an EQ position; the expat on the row (unless *Vacant*) becomes a CERPAC linked to that position. If some rows have missing, unreadable or unusual dates (for example 1926 instead of 2026), click **Show Details** to see exactly which rows to check.
 3. **Set up email notifications** (section 5).
 
 After this, **the app is your tracker**: you no longer need to maintain the Excel file.
@@ -42,10 +42,11 @@ After this, **the app is your tracker**: you no longer need to maintain the Exce
 
 | Page | What it's for |
 |---|---|
-| **Dashboard** | A report in the style of Power BI. Use the **Type** slicer (All / EQ / CERPAC) and the **milestone window** to filter it. It shows six headline cards, expiry and status charts, and tiles grouped into **EQ positions** and **CERPAC** (e.g. *EQ notification due*, *EQ in blackout*, *Expired EQs*, *Final-term EQs*, *CERPAC 4-month / 1-month notice*). **Click any card, tile, slice or bar** to open the matching filtered list. Below: **Action required** (each record with *why it is flagged* and the *next step*; double-click or press Enter to open it) and **Upcoming milestones**. On a smaller window the dashboard rearranges itself into fewer columns. |
+| **Dashboard** | A report in the style of Power BI. Use the **Type** slicer (All / EQ / CERPAC / TWP / Business visa) and the **milestone window** to filter it. It shows six headline cards, expiry and status charts, and tiles grouped into **EQ positions** and **CERPAC** (e.g. *EQ notification due*, *EQ in blackout*, *Expired EQs*, *Final-term EQs*, *CERPAC 4-month / 1-month notice*). **Click any card, tile, slice or bar** to open the matching filtered list. Below: **Action required** (each record with *why it is flagged* and the *next step*; double-click or press Enter to open it) and **Upcoming milestones**. On a smaller window the dashboard rearranges itself into fewer columns. |
 | **EQ Positions** | All EQ positions with EQ status, Renewal, the expat holding it (*Vacant* if none), EQ expiry, EQ notification, blackout and lifespan end. Filter by **EQ status** (including **Vacant** and **Filled**), **Renewal**, the **year** and **month** of the EQ expiry, and **upcoming expiry** (*Already expired*, or expiring within 30 / 60 / 90 days, 6 or 12 months). Filters combine, e.g. 2027 + March. The search box above the table finds an EQ position or expat by name. **Update FMI approval…** sets a new FMI approval date for the selected rows at once (EQ expiry and notices recalculate). |
 | **CERPAC** | One record per expat: name, the EQ position they hold, CERPAC expiry, days left, CERPAC status and both CERPAC notice dates, plus the status, expiry and blackout date of their EQ position (a CERPAC can't be renewed on an EQ in blackout or expired). Filter by CERPAC status, EQ status, the **year** and **month** of the CERPAC expiry and **upcoming expiry**; search by expat name or EQ position. Add, edit or delete CERPACs here; to move an expat to another position, edit the CERPAC and choose the new **EQ position held**. Deleting an EQ position keeps its CERPAC (shown as *No EQ position*); deleting a CERPAC makes its position vacant. |
-| **Milestones** | Every EQ and CERPAC milestone with its date, **Action** status (*Not started*, *In progress*, *Done*), expiry date, state (*Upcoming*, *Due now*, *Expired*, *Passed*) and a plain-English description. **Mark in progress / Mark done** stop escalation emails (see section 5). Double-click a milestone to open its record. |
+| **TWP** and **Business Visa** | One register each: expat, approval / issue date, expiry, arrival, **expected departure** (TWP: arrival + 90 days; business visa: arrival + 30 days), days left, notice date and status. **Date check** shows *Expires before departure* when the document runs out before the expected departure. When an expat has left, select them and click **Record departure…**: reminders stop and they show as *Departed*. Filter by status, expiry year / month, upcoming expiry and upcoming departure. |
+| **Milestones** | Every EQ, CERPAC, TWP and business visa milestone with its date, **Action** status (*Not started*, *In progress*, *Done*), expiry date, state (*Upcoming*, *Due now*, *Expired*, *Passed*) and a plain-English description. **Mark in progress / Mark done** stop escalation emails (see section 5). Double-click a milestone to open its record. |
 | **Activity History** | Read-only record of **every** change, newest first: records added, edited (old and new value of each field) and deleted, FMI updates, imports, action status changes, client and team changes, business-rule changes and restores, with who made them and when. Search by position, field, value, action or user; filter by type. |
 | **Data & Settings** | **Clients** (clients and their teams; archive or restore clients), **Notifications** (who receives each client's reminders, delivery by Outlook or SMTP, the reminder schedule and escalation; see section 5), **Import & backups** (import / export Excel, back up now, restore previous data), **Reminder rules** (a summary of every email the app sends, to whom and when), **Preferences** (theme, dashboard milestone window, **maximum EQ lifespan**) and **Business rules**. |
 
@@ -55,9 +56,9 @@ Dates and statuses recalculate automatically every day, so nothing needs refresh
 
 | Keys | Action |
 |---|---|
-| **Ctrl+1 … Ctrl+6** | Open the pages in the order shown in the sidebar |
+| **Ctrl+1 … Ctrl+8** | Open the pages in the order shown in the sidebar |
 | **Ctrl+F** | Jump to the search box of the current table |
-| **Ctrl+N** | Add an EQ position or a CERPAC (on the EQ Positions or CERPAC page) |
+| **Ctrl+N** | Add a record (on the EQ Positions, CERPAC, TWP or Business Visa page) |
 | **Enter** / double-click | Open the selected record |
 | **Delete** | Delete the selected records (you are asked to confirm) |
 | **F5** | Refresh |
@@ -68,10 +69,13 @@ Edit, Delete and the other buttons that act on selected rows are greyed out unti
 
 | Item | Rule |
 |---|---|
-| EQ expiry | Most recent FMI approval + 2 years (update the FMI approval date in the app when a renewal is approved) |
+| EQ expiry | Most recent FMI approval + 2 years (update the FMI approval date in the app when a renewal is approved). Positions ticked **Expires the day before the 2-year anniversary** expire one day earlier |
 | EQ notification | 7 months before EQ expiry |
 | EQ blackout | Closes 6 months before EQ expiry (no new expat or CERPAC renewal on that EQ) |
 | CERPAC notifications | 4 months and 1 month before CERPAC expiry |
+| TWP | Expected departure = arrival + 90 days; notice 30 days before it, or 30 days before expiry while no arrival is recorded |
+| Business visa | Expected departure = arrival + 30 days; notice 14 days before it, or 14 days before expiry while no arrival is recorded |
+| Overstay | Expected departure has passed and no actual departure is recorded |
 | Lifespan end | First grant + maximum EQ lifespan (default 4 years, changeable in **Data & Settings → Preferences**) |
 
 **Renewal column:** *Renewable* · *Final term* (still active, but cannot be renewed once it expires) · *Expired – renewable* · *Expired – non-renewable* (cannot be renewed).
@@ -82,7 +86,7 @@ Edit, Delete and the other buttons that act on selected rows are greyed out unti
 
 ### What gets sent
 
-**Notices** are sent **once**, when the notice date is reached: **EQ notification 7 months** before EQ expiry, and **CERPAC notifications 4 months and 1 month** before CERPAC expiry. If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional **countdown reminders** (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.
+**Notices** are sent **once**, when the notice date is reached: **EQ notification 7 months** before EQ expiry, **CERPAC notifications 4 months and 1 month** before CERPAC expiry, and **TWP (30 days) and business visa (14 days)** notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional **countdown reminders** (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.
 
 If nobody acts on an item, the app **follows up and escalates** automatically, as described below.
 
@@ -148,7 +152,7 @@ The status applies to every milestone for the same expiry. Every status change i
 
 **Data & Settings → Reminder rules** lists every email the app can send, when it goes out, who receives it and who is copied, and whether it is currently **On** or **Off**.
 
-Each email opens with how many items need attention and the soonest expiry, then one short table for **EQ positions** and one for **CERPACs**, soonest first. Every row shows the position, the expat, the notice, the expiry date with a coloured marker (red: expired or within a month; orange: within 4 months), and the next step underneath. Escalation emails also show how long each item has had no action. The layout fits Outlook, webmail and phones. **Due now** lists what the next check will send, including follow-ups and escalations. The **Sent log** lists everything already sent, with *Sent as* showing *Notice*, *Second reminder (Owner)*, *Escalation to Manager* or *Escalation to Partner*.
+Each email opens with how many items need attention and the soonest expiry, then one short table per register (EQ positions, CERPACs, TWPs, business visas), soonest first. Every row shows the position, the expat, the notice, the expiry date with a coloured marker (red: expired or within a month; orange: within 4 months), and the next step underneath. Escalation emails also show how long each item has had no action. The layout fits Outlook, webmail and phones. **Due now** lists what the next check will send, including follow-ups and escalations. The **Sent log** lists everything already sent, with *Sent as* showing *Notice*, *Second reminder (Owner)*, *Escalation to Manager* or *Escalation to Partner*.
 
 > Reminders need the PC to be on and the user signed in. If Outlook blocks automated sending under company policy, switch to **SMTP**.
 
@@ -175,11 +179,12 @@ Good to know:
 - **Nothing is duplicated**. Importing the same file twice says *Already up to date*.
 - A **blank date** in the file never erases a date already in the app. A **blank or *Vacant* expat** means the position is now vacant: a CERPAC that was on it is unlinked (and kept, unless you choose *Replace*).
 - Notes added in the app are kept (and are included when you export to Excel).
-- Only the *EQ & CERPAC Tracker* sheet is read; other sheets in the workbook are ignored.
+- TWPs and business visas are matched by **expat name** and approval / issue date. A new approval / issue date is treated as a new document, so the old dates are not carried over. If the file has no TWP or Business Visa sheet, that register is left untouched.
+- Only the *EQ & CERPAC Tracker*, *TWP* and *Business Visa* sheets are read; other sheets are ignored.
 - Notices already emailed are **not sent again** after an import.
 - Every import and every changed field is listed in **Activity History**.
 - If the file isn't a tracker, is damaged, password-protected, or missing required columns, the app explains what's wrong and **your current data is left untouched**.
-- **Export workbook…** creates an Excel copy (original layout with live formulas) for sharing, reporting or archiving, plus a separate **CERPAC** sheet listing every CERPAC.
+- **Export workbook…** creates an Excel copy (original layout with live formulas) for sharing, reporting or archiving, plus **CERPAC**, **TWP** and **Business Visa** sheets.
 
 ### Backups and undo
 

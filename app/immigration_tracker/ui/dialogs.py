@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout,
@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QD
                                QSpinBox, QVBoxLayout, QWidget)
 
 from .. import rules as R
-from ..db import Cerpac, Client, ClientUser, EQPosition
+from ..db import Cerpac, Client, ClientUser, EQPosition, Permit
 from .widgets import fmt_date, make_searchable, role_combo
 
 
@@ -208,6 +208,9 @@ class EQDialog(_BaseDialog):
         self.title.setAccessibleName("EQ position title")
         self.first_grant = OptionalDate(rec.first_grant, optional=False, name="First grant")
         self.fmi = OptionalDate(rec.fmi_approval, optional=False, name="Most recent FMI approval")
+        self.day_before = QCheckBox("Expires the day before the 2-year anniversary")
+        self.day_before.setChecked(bool(rec.day_before))
+        self.day_before.setToolTip("e.g. FMI approval 10-Jul-2024: expires 09-Jul-2026 instead of 10-Jul-2026")
         self.notes = QLineEdit(rec.notes)
         self.notes.setAccessibleName("Notes")
 
@@ -215,6 +218,7 @@ class EQDialog(_BaseDialog):
         self.form.addRow(_label("EQ position title"), self.title)
         self.form.addRow(_label("First grant"), self.first_grant)
         self.form.addRow(_label("Most recent FMI approval"), self.fmi)
+        self.form.addRow(_label("EQ expiry"), self.day_before)
         self.form.addRow(_label("Notes"), self.notes)
         self.root.addWidget(_hint(
             "EQ expiry = most recent FMI approval + 2 years. Update the FMI approval date whenever a renewal is "
@@ -229,12 +233,14 @@ class EQDialog(_BaseDialog):
         for d in (self.first_grant, self.fmi):
             d.edit.dateChanged.connect(self._refresh)
             d.enabled.toggled.connect(self._refresh)
+        self.day_before.toggled.connect(self._refresh)
         self._refresh()
         self.add_buttons()
         self.title.setFocus()
 
     def _refresh(self) -> None:
-        c = R.compute_eq(self.first_grant.value(), self.fmi.value(), self.today, self.lifespan, self.holder)
+        c = R.compute_eq(self.first_grant.value(), self.fmi.value(), self.today, self.lifespan, self.holder,
+                         self.day_before.isChecked())
         shelf = "Expired" if c.shelf_life_months is None and c.expiry else c.shelf_life_months
         items = [
             ("EQ expiry", fmt_date(c.expiry)), ("EQ notification (7 mo)", fmt_date(c.eq_notification)),
@@ -266,8 +272,122 @@ class EQDialog(_BaseDialog):
         return EQPosition(
             id=self.rec.id, sn=self.sn.value(), title=self.title.text().strip().upper(),
             first_grant=self.first_grant.value(), fmi_approval=self.fmi.value(),
-            notes=self.notes.text().strip(), client_id=self.rec.client_id,
+            notes=self.notes.text().strip(), client_id=self.rec.client_id, day_before=self.day_before.isChecked(),
         )
+
+
+class PermitDialog(_BaseDialog):
+    """Add/edit one Temporary Work Permit or business visa."""
+
+    def __init__(self, ptype: R.PermitType, rec: Permit, today: date, parent=None, sn_owner=lambda sn: None):
+        super().__init__(f"{'Edit' if rec.id else 'New'} {ptype.name}", parent)
+        self.ptype, self.rec, self.today, self._sn_owner = ptype, rec, today, sn_owner
+        self.sn = QSpinBox()
+        self.sn.setRange(1, 99999)
+        self.sn.setValue(rec.sn or 1)
+        self.sn.setAccessibleName("S/N")
+        self.expat = QLineEdit(rec.expat)
+        self.expat.setPlaceholderText("Full name of the expat")
+        self.expat.setAccessibleName("Name of expat")
+        self.approval = OptionalDate(rec.approval_date, name=ptype.approval_label)
+        self.expiry = OptionalDate(rec.expiry, name="Expiry date")
+        self.arrival = OptionalDate(rec.arrival, name="Arrival date")
+        self.departed = OptionalDate(rec.departed, name="Actual departure")
+        self.notes = QLineEdit(rec.notes)
+        self.notes.setAccessibleName("Notes")
+        for label, w in (("S/N", self.sn), ("Name of expat", self.expat), (ptype.approval_label, self.approval),
+                         ("Expiry date", self.expiry), ("Arrival date", self.arrival),
+                         ("Actual departure", self.departed), ("Notes", self.notes)):
+            self.form.addRow(_label(label), w)
+        self.root.addWidget(_hint(
+            f"Expected departure = arrival date + {ptype.stay_days} days. The notice goes out {ptype.notice_days} days "
+            "before it (or before the expiry date while no arrival is recorded). Record the actual departure when the "
+            "expat has left: that stops the reminders."))
+        self.preview = QLabel()
+        self.preview.setObjectName("Computed")
+        self.preview.setTextFormat(Qt.RichText)
+        self.root.addWidget(self.preview)
+        for d in (self.expiry, self.arrival, self.departed):
+            d.edit.dateChanged.connect(self._refresh)
+            d.enabled.toggled.connect(self._refresh)
+        self._refresh()
+        self.add_buttons()
+        self.expat.setFocus()
+
+    def _refresh(self) -> None:
+        c = R.compute_permit(self.ptype, self.expiry.value(), self.arrival.value(), self.departed.value(), self.today)
+        self.preview.setText(_preview_html([
+            ("Expected departure", fmt_date(c.departure)), ("Notice date", fmt_date(c.notice)), ("Status", c.status),
+            ("Date check", R.PT_CONFLICT if c.conflict else "OK" if c.due else "—"),
+        ], per_row=2))
+
+    def validate(self) -> str | None:
+        approval, expiry, arrival, departed = (w.value() for w in (self.approval, self.expiry, self.arrival,
+                                                                   self.departed))
+        if not self.expat.text().strip():
+            return self.fail("Enter the expat's name.", self.expat)
+        if approval and expiry and expiry < approval:
+            return self.fail(f"The expiry date can't be earlier than the {self.ptype.approval_label.lower()}.", self.expiry)
+        if departed and not arrival:
+            return self.fail("Enter the arrival date before the actual departure.", self.arrival)
+        if departed and departed < arrival:
+            return self.fail("The actual departure can't be earlier than the arrival.", self.departed)
+        if departed and departed > self.today:
+            return self.fail("The actual departure can't be in the future; leave it blank until the expat has left.",
+                             self.departed)
+        return None
+
+    def confirmation(self) -> str | None:
+        approval, expiry, arrival = self.approval.value(), self.expiry.value(), self.arrival.value()
+        problems = []
+        if arrival and approval and arrival < approval:
+            problems.append(f"The arrival is earlier than the {self.ptype.approval_label.lower()}.")
+        if arrival and expiry:
+            departure = arrival + timedelta(days=self.ptype.stay_days)
+            if arrival > expiry:
+                problems.append("The arrival is later than the expiry date.")
+            elif departure > expiry and not self.departed.value():
+                problems.append(f"The expected departure ({fmt_date(departure)}) is after the expiry date "
+                                f"({fmt_date(expiry)}).")
+        sn = _sn_question(self._sn_owner(self.sn.value()), self.sn.value())
+        if problems:
+            return "\n".join(problems) + "\n\n" + (sn or "Save anyway?")
+        return sn
+
+    def result_record(self) -> Permit:
+        return Permit(id=self.rec.id, sn=self.sn.value(), expat=" ".join(self.expat.text().split()),
+                      approval_date=self.approval.value(), expiry=self.expiry.value(), arrival=self.arrival.value(),
+                      departed=self.departed.value(), notes=self.notes.text().strip(), client_id=self.rec.client_id)
+
+
+class DepartureDialog(_BaseDialog):
+    """Record the actual departure date on one or more TWP / business visa records."""
+
+    def __init__(self, recs: list[Permit], today: date, parent=None):
+        n = len(recs)
+        super().__init__(f"Record departure · {n} expat{'s' if n != 1 else ''}", parent)
+        self.recs, self.today = recs, today
+        self.root.insertWidget(1, _hint(", ".join(r.expat for r in recs[:4]) + (f" and {n - 4} more" if n > 4 else "")))
+        self.when = OptionalDate(today, optional=False, name="Actual departure")
+        self.form.addRow(_label("Actual departure"), self.when)
+        self.root.addWidget(_hint("The date the expat left the country. Their reminders stop and they show as Departed."))
+        self.root.addStretch()
+        self.add_buttons("Apply")
+
+    def validate(self) -> str | None:
+        when = self.when.value()
+        if when is None:
+            return self.fail("Enter the departure date.", self.when)
+        if when > self.today:
+            return self.fail("The departure can't be in the future.", self.when)
+        bad = [r.expat for r in self.recs if r.arrival is None or when < r.arrival]
+        if bad:
+            return self.fail("No arrival is recorded on or before this date for: " + ", ".join(bad[:5])
+                             + (f" and {len(bad) - 5} more." if len(bad) > 5 else "."), self.when)
+        return None
+
+    def value(self) -> date:
+        return self.when.value()
 
 
 class CerpacDialog(_BaseDialog):
@@ -387,7 +507,7 @@ class FmiUpdateDialog(_BaseDialog):
 
     def _refresh(self) -> None:
         fmi = self.fmi.value()
-        calcs = [R.compute_eq(r.first_grant, fmi, self.today, self.lifespan) for r in self.recs]
+        calcs = [R.compute_eq(r.first_grant, fmi, self.today, self.lifespan, day_before=r.day_before) for r in self.recs]
         c = calcs[0]
 
         def summary(values):

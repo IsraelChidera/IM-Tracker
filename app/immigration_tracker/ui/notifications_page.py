@@ -134,7 +134,8 @@ def _muted(text: str) -> QLabel:
 
 class NotificationsPage(Page):
     title = "Notifications"
-    subtitle = "EQ notice 7 months before EQ expiry · CERPAC notices 4 months and 1 month before CERPAC expiry"
+    subtitle = ("EQ notice 7 months before EQ expiry · CERPAC notices 4 months and 1 month before CERPAC expiry · "
+                "TWP and business visa notices before the expected departure")
     open_clients = Signal()
 
     def __init__(self, svc, tokens, embedded: bool = False):

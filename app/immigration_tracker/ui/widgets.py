@@ -459,7 +459,7 @@ class Column:
     fmt: Callable[[Any], str] | None = None
 
 
-RED_VALUES = {"Vacant", "Not Renewable", "Expired", "EQ Expired", "CERPAC Expired"}
+RED_VALUES = {"Vacant", "Not Renewable", "Expired", "EQ Expired", "CERPAC Expired", "Overstay", "Expired unused"}
 
 
 class RowTableModel(QAbstractTableModel):

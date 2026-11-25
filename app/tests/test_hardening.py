@@ -128,7 +128,7 @@ def test_upgrade_stops_eepnl_reminders_without_deleting_data(tmp_path):
     db.conn.commit()
     db.close()
     db = Database(path)
-    assert db.get_setting("notify_kinds") == "EQ notification (7 months),CERPAC expiry"
+    assert db.get_setting("notify_kinds").startswith("EQ notification (7 months),CERPAC expiry,TWP")
     assert db.conn.execute("SELECT title FROM quotas").fetchall()[0][0] == "OLD QUOTA"  # kept, just not used
 
 
@@ -271,7 +271,7 @@ def test_dashboard_welcome_until_there_is_data_and_lazy_refresh(app, tmp_path):
     dash = w.pages["dashboard"]
     assert not dash.welcome.isHidden() and dash.report.isHidden()
     assert dash.metric_grid.grid.count() == 6 and dash.chart_grid.grid.count() == 2  # visuals are laid out
-    assert dash.status_grid.grid.count() == 2 and dash.group_grid.grid.count() == 2  # EQ and CERPAC
+    assert dash.status_grid.grid.count() == 4 and dash.group_grid.grid.count() == 4  # one per register
     db.save_eq(EQPosition(None, 1, "ALPHA", date(2024, 1, 1), date(2024, 12, 12)))
     w.reload()
     assert dash.welcome.isHidden() and not dash.report.isHidden()

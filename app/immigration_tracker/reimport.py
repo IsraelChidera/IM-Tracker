@@ -1,4 +1,4 @@
-"""Compare an Excel import with the EQ positions and CERPACs already in the app, so a second import updates
+"""Compare an Excel import with the records already in the app, so a second import updates
 instead of wiping.
 
 EQ positions are matched by S/N + title, then by title alone when that title is unique on both sides.
@@ -6,6 +6,9 @@ CERPACs are matched by expat name (a row without a name matches the CERPAC alrea
 Merge rules (file wins, except where a blank cell would erase app data):
 - dates: a blank/unreadable date in the file keeps the date already in the app
 - notes: a blank in the file keeps the app's notes
+- TWPs and business visas are matched by expat name and approval / issue date, then by name alone when it is unique
+  on both sides. A new approval / issue date is a new document, so blank cells then clear the old dates.
+  A register whose sheet is not in the file is left untouched.
 - who holds a position: the file wins. A CERPAC whose position the file shows as vacant (or held by someone
   else) is unlinked from it; the CERPAC itself is kept unless "Replace" is chosen.
 """
@@ -13,30 +16,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
 
-from .db import FIELD_LABELS, ITEM_CERPAC, ITEM_EQ, Cerpac, EQPosition, show_value
+from . import rules as R
+from .db import FIELD_LABELS, ITEM_CERPAC, ITEM_EQ, ITEM_PERMIT, Cerpac, EQPosition, Permit, show_value
 
 NEW, UPDATED, UNCHANGED, NOT_IN_FILE = "New", "Updated", "Unchanged", "Not in file"
 EQ, CERPAC = "EQ", "CERPAC"
 
-_EQ_FIELDS = ("sn", "title", "first_grant", "fmi_approval", "notes")
+_EQ_FIELDS = ("sn", "title", "first_grant", "fmi_approval", "day_before", "notes")
 _CERPAC_FIELDS = ("expat", "cerpac_expiry", "notes")  # a CERPAC keeps its own S/N
-_KEEP_IF_BLANK = {"first_grant", "fmi_approval", "cerpac_expiry", "notes"}
+_PERMIT_DATES = ("approval_date", "expiry", "arrival", "departed")
+_PERMIT_FIELDS = ("sn", "expat", *_PERMIT_DATES, "notes")
+_KEEP_IF_BLANK = {"first_grant", "fmi_approval", "cerpac_expiry", "notes", "day_before", *_PERMIT_DATES}
 _NONE = "(none)"
 
 
 @dataclass
 class Change:
     action: str                     # NEW / UPDATED / UNCHANGED / NOT_IN_FILE
-    record: EQPosition | Cerpac     # the record to save (merged), or the existing one for NOT_IN_FILE
+    record: EQPosition | Cerpac | Permit  # the record to save (merged), or the existing one for NOT_IN_FILE
     changed: list[tuple[str, object, object]] = field(default_factory=list)  # (field, old, new)
-    kind: str = EQ
+    kind: str = EQ                  # EQ, CERPAC or a rules.PERMITS source
     # EQ: index of the row in the file. CERPAC: index (in the file) of the position it sits on; None keeps the
     # record's current link, except NOT_IN_FILE CERPACs with an eq_id change, which are unlinked.
     index: int | None = None
 
     def describe(self) -> str:
         r = self.record
-        head = f"EQ #{r.sn or '-'} {r.title}" if self.kind == EQ else f"CERPAC {r.expat or '(name not set)'}"
+        head = f"EQ #{r.sn or '-'} {r.title}" if self.kind == EQ else f"{self.kind} {r.expat or '(name not set)'}"
         if self.changed and self.action in (UPDATED, NOT_IN_FILE):
             text = f"{head}: " + ", ".join(f"{FIELD_LABELS[f]} {_show(o)} -> {_show(n)}" for f, o, n in self.changed)
             return text + (" (not in file)" if self.action == NOT_IN_FILE else "")
@@ -47,20 +53,24 @@ class Change:
 class ImportPlan:
     positions: list[Change] = field(default_factory=list)
     cerpacs: list[Change] = field(default_factory=list)
+    permits: dict[str, list[Change]] = field(default_factory=dict)  # source -> changes; only registers in the file
+
+    def all(self) -> list[Change]:
+        return self.positions + self.cerpacs + [c for changes in self.permits.values() for c in changes]
 
     def count(self, action: str, kind: str = EQ) -> int:
-        return sum(1 for c in (self.positions if kind == EQ else self.cerpacs) if c.action == action)
+        return sum(1 for c in self.all() if c.kind == kind and c.action == action)
 
     @property
     def has_changes(self) -> bool:
-        return any(c.action != UNCHANGED for c in self.positions + self.cerpacs)
+        return any(c.action != UNCHANGED for c in self.all())
 
     @property
     def not_in_file(self) -> int:
-        return self.count(NOT_IN_FILE) + self.count(NOT_IN_FILE, CERPAC)
+        return sum(1 for c in self.all() if c.action == NOT_IN_FILE)
 
     def changes(self) -> list[Change]:
-        return [c for c in self.positions + self.cerpacs if c.action != UNCHANGED]
+        return [c for c in self.all() if c.action != UNCHANGED]
 
 
 _show = show_value
@@ -108,8 +118,9 @@ def _merge(old, new, names) -> tuple[object, list]:
 
 
 def plan_import(existing: list[EQPosition], incoming: list[EQPosition],
-                existing_cerpacs: list[Cerpac] = (), incoming_cerpacs: list[tuple[int | None, Cerpac]] = ()
-                ) -> ImportPlan:
+                existing_cerpacs: list[Cerpac] = (), incoming_cerpacs: list[tuple[int | None, Cerpac]] = (),
+                existing_permits: dict[str, list[Permit]] | None = None,
+                incoming_permits: dict[str, list[Permit]] | None = None) -> ImportPlan:
     index_of = {id(rec): i for i, rec in enumerate(incoming)}
     pairs, new, gone = _match(existing, incoming)
     plan = ImportPlan()
@@ -149,7 +160,40 @@ def plan_import(existing: list[EQPosition], incoming: list[EQPosition],
     for old in left:
         changed = [("eq_id", titles.get(old.eq_id, _NONE), _NONE)] if old.eq_id in in_file else []
         plan.cerpacs.append(Change(NOT_IN_FILE, old, changed, CERPAC))
+    for source, recs in (incoming_permits or {}).items():
+        plan.permits[source] = _plan_permits(source, (existing_permits or {}).get(source, []), recs)
     return plan
+
+
+def _plan_permits(source: str, existing: list[Permit], incoming: list[Permit]) -> list[Change]:
+    left, rest, pairs = list(existing), [], {}
+    for rec in incoming:  # same expat and same document
+        hit = next((e for e in left if _norm(e.expat) == _norm(rec.expat) and e.approval_date == rec.approval_date), None)
+        if hit is None:
+            rest.append(rec)
+        else:
+            left.remove(hit)
+            pairs[id(rec)] = hit
+    for rec in rest:  # same expat, unique on both sides: dates filled in, corrected or renewed
+        same_left = [e for e in left if _norm(e.expat) == _norm(rec.expat)]
+        if len(same_left) == 1 and sum(_norm(r.expat) == _norm(rec.expat) for r in rest) == 1:
+            left.remove(same_left[0])
+            pairs[id(rec)] = same_left[0]
+    out = []
+    for rec in incoming:
+        old = pairs.get(id(rec))
+        if old is None:
+            out.append(Change(NEW, replace(rec, id=None), kind=source))
+            continue
+        renewed = bool(old.approval_date and rec.approval_date and old.approval_date != rec.approval_date)
+        merged, changed = _merge(old, rec, _PERMIT_FIELDS)
+        if renewed:  # a new document: the old one's dates must not be carried over into blank cells
+            for name in ("expiry", "arrival", "departed"):
+                if getattr(rec, name) is None and getattr(old, name) is not None:
+                    changed.append((name, getattr(old, name), None))
+                    setattr(merged, name, None)
+        out.append(Change(UPDATED if changed else UNCHANGED, merged, changed, source))
+    return out + [Change(NOT_IN_FILE, old, kind=source) for old in left]
 
 
 def _update(db, table: str, rec) -> None:
@@ -161,10 +205,12 @@ def _update(db, table: str, rec) -> None:
 def apply_import(db, plan: ImportPlan, remove_missing: bool, source: str = "",
                  client_id: int | None = None) -> dict:
     """Writes the plan into one client in one transaction (all-or-nothing) and records it in Activity History.
-    Returns EQ position counts, with the CERPAC counts under "CERPACs"."""
+    Returns EQ position counts, with the CERPAC counts under "CERPACs" and each permit register's under its source."""
     cid = client_id if client_id is not None else db.default_client_id()
     counts = {NEW: 0, UPDATED: 0, UNCHANGED: 0, "Removed": 0, "Kept": 0}
     cp_counts = dict(counts)
+    permit_counts = {source: dict(counts) for source in plan.permits}
+    source_label = source or "the file"
     ids: dict[int, int] = {}  # file row -> saved position id
     with db.conn:
         for change in plan.positions:
@@ -221,6 +267,27 @@ def apply_import(db, plan: ImportPlan, remove_missing: bool, source: str = "",
                             source or None, client_id=cid)
             cp_counts[change.action] += 1
 
+        for source, changes in plan.permits.items():
+            table, item, n = R.PERMITS[source].table, ITEM_PERMIT[source], permit_counts[source]
+            for change in changes:
+                rec = change.record
+                if change.action == NOT_IN_FILE:
+                    if remove_missing:
+                        db.conn.execute(f"DELETE FROM {table} WHERE id = ?", (rec.id,))
+                        db._log("Removed by import", item, rec.expat, detail=f"Not in {source_label}", client_id=cid)
+                    n["Removed" if remove_missing else "Kept"] += 1
+                    continue
+                if change.action == NEW:
+                    rec.client_id = cid
+                    db._insert(table, rec)
+                    db._log("Imported", item, rec.expat, detail=f"Added from {source_label}", client_id=cid)
+                elif change.action == UPDATED:
+                    _update(db, table, rec)
+                    for name, old, new in change.changed:
+                        db._log("Updated by import", item, rec.expat, FIELD_LABELS[name], _show(old), _show(new),
+                                source_label, client_id=cid)
+                n[change.action] += 1
+
         removed_or_kept = (f"{counts['Removed']} removed" if remove_missing
                            else f"{counts['Kept']} not in file kept")
         cp_removed_or_kept = (f"{cp_counts['Removed']} removed" if remove_missing
@@ -228,10 +295,16 @@ def apply_import(db, plan: ImportPlan, remove_missing: bool, source: str = "",
         db._log("Workbook imported", detail=(
             f"{source + ': ' if source else ''}EQ positions: {counts[NEW]} added, {counts[UPDATED]} updated, "
             f"{counts[UNCHANGED]} unchanged, {removed_or_kept}. CERPACs: {cp_counts[NEW]} added, "
-            f"{cp_counts[UPDATED]} updated, {cp_counts[UNCHANGED]} unchanged, {cp_removed_or_kept}."), client_id=cid)
+            f"{cp_counts[UPDATED]} updated, {cp_counts[UNCHANGED]} unchanged, {cp_removed_or_kept}."
+            + "".join(f" {R.PERMITS[s].plural}: {n[NEW]} added, {n[UPDATED]} updated, {n[UNCHANGED]} unchanged, "
+                      + (f"{n['Removed']} removed." if remove_missing else f"{n['Kept']} not in file kept.")
+                      for s, n in permit_counts.items())), client_id=cid)
     counts["CERPACs"] = cp_counts
+    counts.update(permit_counts)
     return counts
 
 
 def _db_value(v):
+    if isinstance(v, bool):
+        return int(v)
     return v.isoformat() if hasattr(v, "isoformat") else v

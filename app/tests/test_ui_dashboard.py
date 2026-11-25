@@ -47,7 +47,7 @@ def test_dashboard_type_slicer_filters_report(app, tmp_path):
     add_eq(db, 2, "BRAVO", date(2024, 12, 12), date(2026, 12, 12), "y", date(2026, 10, 1))
     w = MainWindow(TrackerService(db, today=TODAY))
     dash = w.pages["dashboard"]
-    assert list(dash.slicer_buttons) == ["", R.SRC_EQ, R.SRC_CERPAC]
+    assert list(dash.slicer_buttons) == ["", *R.SOURCES]
     items = w.svc.action_items()
     for src in ("", R.SRC_EQ, R.SRC_CERPAC):
         dash.set_type(src)

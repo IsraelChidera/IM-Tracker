@@ -10,7 +10,7 @@ from .. import __version__
 from ..db import Database
 from ..notifications import run_alerts
 from ..services import TrackerService
-from .pages import ActivityHistoryPage, AlertsPage, CerpacPage, DashboardPage, DataPage, EQPage
+from .pages import ActivityHistoryPage, AlertsPage, BusinessVisaPage, CerpacPage, DashboardPage, DataPage, EQPage, TWPPage
 from .theme import DARK, LIGHT, apply_palette, stylesheet
 from .widgets import ElidedLabel, polish_dropdowns, run_in_background, wait_for_background_jobs
 
@@ -18,6 +18,8 @@ NAV = [
     ("dashboard", "Dashboard", DashboardPage),
     ("eq", "EQ Positions", EQPage),
     ("cerpac", "CERPAC", CerpacPage),
+    ("twp", "TWP", TWPPage),
+    ("visa", "Business Visa", BusinessVisaPage),
     ("alerts", "Milestones", AlertsPage),
     ("activity", "Activity History", ActivityHistoryPage),
     ("data", "Data & Settings", DataPage),
@@ -32,7 +34,7 @@ class MainWindow(QMainWindow):
         polish_dropdowns(QApplication.instance())
         self.svc = svc
         self.tokens = DARK if svc.db.get_setting("theme") == "dark" else LIGHT
-        self.setWindowTitle("Immigration Tracker — Expatriate Quota & CERPAC")
+        self.setWindowTitle("Immigration Tracker — Expatriate Quota, CERPAC, TWP & Business Visa")
         avail = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1440, int(avail.width() * 0.92)), min(900, int(avail.height() * 0.9)))
         # Small enough for a 1280×720 laptop at 125 % scaling; the dashboard reflows below ~1200 px.
@@ -104,7 +106,7 @@ class MainWindow(QMainWindow):
         sv.setSpacing(4)
         brand = QLabel("Immigration Tracker")
         brand.setObjectName("Brand")
-        sub = QLabel("Expatriate Quota (EQ) · CERPAC")
+        sub = QLabel("EQ · CERPAC · TWP · Business Visa")
         sub.setObjectName("BrandSub")
         sv.addWidget(brand)
         sv.addWidget(sub)
@@ -185,7 +187,7 @@ class MainWindow(QMainWindow):
 
     def _add_on_page(self) -> None:
         page = self.pages[self._current]
-        if isinstance(page, (EQPage, CerpacPage)):  # Ctrl+N adds a record on the record pages
+        if isinstance(page, (EQPage, CerpacPage, TWPPage, BusinessVisaPage)):  # Ctrl+N adds a record on the record pages
             page.add()
 
     def _refresh_now(self) -> None:

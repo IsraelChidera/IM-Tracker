@@ -155,6 +155,17 @@ Non-renewable distinction (lifecycle column "Renewal"):
   (type, recipients, in-app preview, Open in browser).
 - Tests: 86 passing.
 
+### 2026-11-24 — v1.5.0: TWP and business visa registers; EQ day-before expiry
+- Source: `Updated (TWP) - Expatriate Quota  CERPAC Tracker.xlsx` (tests run against it; `records.WORKBOOK`).
+- `rules.PermitType` (TWP: 90-day stay, 30-day notice; BUSINESS_VISA: 30 / 14) drives DB tables (`twps`,
+  `business_visas`), pages (`PermitPage`), tiles, charts, events, emails, import/export. Stay days are from the
+  template; notice days are OUR assumption. `departed` (actual departure) is app-only: it closes a stay.
+- Milestones: departure if arrival is recorded, else expiry of the unused document; both if it expires first (conflict).
+- DB v10: permit tables, `eq_positions.day_before` (workbook rows 51-56: FMI + 2 years - 1 day; detected on import
+  from the EXPIRY value, or its formula when not calculated), permit kinds appended to notify_kinds.
+- Export writes (FMI+2y)-1 instead of the template's DAY(D-1), and compares the anniversary for Renewable.
+- Tests: 97 passing.
+
 ## Gotchas
 - `EQPosition` no longer has expat/cerpac_expiry: its 6th positional field is now `notes`. Use keywords.
 - `run_in_background` threads must have NO Qt parent: deleting a parent while its QThread runs aborts the app.
@@ -168,5 +179,7 @@ Non-renewable distinction (lifecycle column "Renewal"):
 - Combo filters keep their values in a Python list (`TablePage._filter_data`); Qt `findData` can't match tuples.
 
 ## Open items / to confirm with client
+- TWP / business visa: notice periods (30 / 14 days), and whether the stay may run past the document's expiry.
+- Whether the day-before EQ expiry (rows 51-56) should apply to every position.
 - Ayodeji to confirm maximum quota lifespan (4 vs 6 years) — change in Data & Settings, no code change needed.
 - Whether EEPNL register notifications should be on by default (currently on).

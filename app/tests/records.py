@@ -1,9 +1,14 @@
 """Test helper: an EQ position and (unless vacant) the CERPAC of the expat holding it."""
 from __future__ import annotations
 
+import os
 from datetime import date
+from pathlib import Path
 
 from immigration_tracker.db import Cerpac, Database, EQPosition
+
+WORKBOOK = Path(os.environ.get("IT_WORKBOOK") or Path(__file__).resolve().parents[2] /
+                "Updated (TWP) - Expatriate Quota  CERPAC Tracker.xlsx")
 
 
 def add_eq(db: Database, sn: int | None, title: str, first_grant: date | None, fmi: date | None, expat: str = "",

@@ -207,7 +207,7 @@ def due_escalations(events: list[R.Event], sent: list[tuple[str, int, str]], sta
 
 # --- Email content ------------------------------------------------------------
 # Layout: a header band with the client, a one-line summary, then one compact table per register (EQ positions,
-# CERPACs) sorted by the soonest expiry. Each item is one row (who / what / when / time left) with its next step
+# CERPACs, TWPs, business visas) sorted by the soonest expiry. Each item is one row (who / what / when / time left) with its next step
 # on a short line underneath. Only tables and inline styles are used, so Outlook (Word engine), Gmail and phones
 # all render it the same; the content is at most 680px wide.
 
@@ -221,6 +221,14 @@ _KIND_SHORT = {
     R.EV_EXPIRY: "Expiry", R.EV_CERPAC_NOTIFY: "4-month notice", R.EV_CERPAC_FINAL_NOTIFY: "1-month notice",
     R.EV_CERPAC_EXPIRY: "Expiry",
 }
+for _p in R.PERMIT_TYPES:
+    _KIND_SHORT.update({_p.ev_departure_notify: f"{_p.notice_days}-day departure notice",
+                        _p.ev_departure: "Expected departure",
+                        _p.ev_expiry_notify: f"{_p.notice_days}-day expiry notice", _p.ev_expiry: "Expiry"})
+# (source, section title, singular noun, plural noun) in the order the registers appear in emails.
+_REGISTERS = [(R.SRC_EQ, "EQ positions", "EQ position", "EQ positions"), (R.SRC_CERPAC, "CERPACs", "CERPAC", "CERPACs"),
+              *((p.source, p.plural, p.short, p.plural if p is R.BUSINESS_VISA else f"{p.short}s")
+                for p in R.PERMIT_TYPES)]
 _DEFAULT_ACTION = {
     R.EV_EXPIRY: "Renew the EQ, or update the FMI approval date if already renewed.",
     R.EV_CERPAC_EXPIRY: "Renew the CERPAC, or record the new expiry date if already renewed.",
@@ -239,10 +247,10 @@ def _days_text(d: int) -> str:
     return f"in {d} days"
 
 
-def _time_left(d: int) -> tuple[str, str, str]:
+def _time_left(d: int, overdue: str = "Expired") -> tuple[str, str, str]:
     """(label, text colour, background) for the time-left marker: red ≤ 1 month, orange ≤ 4 months."""
     if d < 0:
-        label = "Expired"
+        label = overdue
     elif d == 0:
         label = "Today"
     elif d == 1:
@@ -274,8 +282,8 @@ def _esc(v) -> str:
     return html.escape(str(v))
 
 
-def _pill(days: int) -> str:
-    label, fg, bg = _time_left(days)
+def _pill(days: int, overdue: str = "Expired") -> str:
+    label, fg, bg = _time_left(days, overdue)
     return (f"<span style='display:inline-block;padding:2px 8px;border-radius:10px;background:{bg};color:{fg};"
             f"font-weight:600;font-size:12px;white-space:nowrap'>{_esc(label)}</span>")
 
@@ -291,13 +299,21 @@ class _Item:
     days: int            # days until the expiry
     action: str
     extra: str = ""      # escalations: how long it has waited
+    departure: bool = False  # `expiry` is an expected departure, not a document expiry
+
+    @property
+    def who(self) -> str:
+        return self.position if self.source == R.SRC_EQ else self.person
 
 
 def _section(title: str, items: list[_Item], extra_header: str = "") -> str:
-    cerpac = items[0].source == R.SRC_CERPAC
-    heads = (["Expat", "EQ position"] if cerpac else ["EQ position", "Expat"]) + ["Notice"]
+    source = items[0].source
+    person_first = source != R.SRC_EQ
+    permit = source in R.PERMITS
+    heads = ["EQ position", "Expat"] if not person_first else ["Expat", "Document" if permit else "EQ position"]
+    heads += ["Notice"]
     heads += [extra_header] if extra_header else []
-    heads += ["Expires"]
+    heads += ["Due date" if permit else "Expires"]
     widths = ["28%", "28%"] + [""] * (len(heads) - 2)  # who / where get the room; dates and markers stay narrow
     th = "".join(
         f"<th class='c' align='left'{f' width={w!r}' if w else ''} style='padding:8px 8px;font-size:11px;font-weight:600;color:{_MUTED};"
@@ -306,7 +322,7 @@ def _section(title: str, items: list[_Item], extra_header: str = "") -> str:
     rows = []
     cell = f"padding:10px 8px 2px;font-size:13px;color:{_INK};vertical-align:top"
     for it in items:
-        first, second = (it.person, it.position) if cerpac else (it.position, it.person)
+        first, second = (it.person, it.position) if person_first else (it.position, it.person)
         cells = [f"<td class='c' style='{cell};font-weight:600'>{_esc(first)}</td>",
                  f"<td class='c' style='{cell}'>{_esc(second)}</td>",
                  f"<td class='c' style='{cell}'>{_esc(it.notice)}</td>"]
@@ -314,7 +330,7 @@ def _section(title: str, items: list[_Item], extra_header: str = "") -> str:
             cells.append(f"<td class='c' style='{cell};color:#B42318;font-weight:600'>{_esc(it.extra)}</td>")
         # Expiry date with the time-left marker under it: one column, so it also fits a phone screen.
         cells.append(f"<td class='c' style='{cell};white-space:nowrap'>{it.expiry:%d %b %Y}<br>"
-                     f"<span style='display:inline-block;margin-top:4px'>{_pill(it.days)}</span></td>")
+                     f"<span style='display:inline-block;margin-top:4px'>{_pill(it.days, 'Overdue' if it.departure else 'Expired')}</span></td>")
         rows.append("<tr>" + "".join(cells) + "</tr>")
         rows.append(f"<tr><td class='c' colspan='{len(heads)}' style='padding:0 8px 10px;font-size:12px;color:{_MUTED};"
                     f"border-bottom:1px solid {_LINE}'>&#8594; {_esc(it.action)}</td></tr>")
@@ -328,7 +344,7 @@ def _section(title: str, items: list[_Item], extra_header: str = "") -> str:
 
 def _sections(items: list[_Item], extra_header: str = "") -> str:
     out = []
-    for source, title in ((R.SRC_EQ, "EQ positions"), (R.SRC_CERPAC, "CERPACs")):
+    for source, title, *_ in _REGISTERS:
         part = sorted((i for i in items if i.source == source), key=lambda i: (i.days, i.position, i.person))
         if part:
             out.append(_section(title, part, extra_header))
@@ -368,51 +384,58 @@ def _frame(client: str, heading: str, summary: str, body: str, footer: list[str]
 
 def _text_block(items: list[_Item], extra_label: str = "") -> list[str]:
     lines = []
-    for source, title in ((R.SRC_EQ, "EQ POSITIONS"), (R.SRC_CERPAC, "CERPACS")):
+    for source, title, *_ in _REGISTERS:
         part = sorted((i for i in items if i.source == source), key=lambda i: (i.days, i.position, i.person))
         if not part:
             continue
-        lines += ["", f"{title} ({len(part)})"]
+        lines += ["", f"{title.upper()} ({len(part)})"]
         for i in part:
-            who = f"{i.person} - {i.position}" if source == R.SRC_CERPAC else f"{i.position} - {i.person}"
+            who = f"{i.position} - {i.person}" if source == R.SRC_EQ else f"{i.person} - {i.position}"
             lines.append(f"* {who}")
-            lines.append(f"  {i.notice} | expires {i.expiry:%d %b %Y} ({_days_text(i.days)})"
+            lines.append(f"  {i.notice} | {'depart by' if i.departure else 'expires'} {i.expiry:%d %b %Y} ({_days_text(i.days)})"
                          + (f" | {extra_label} {i.extra}" if extra_label else ""))
             lines.append(f"  -> {i.action}")
     return lines
 
 
 def _counts(items: list[_Item]) -> str:
-    eq = sum(i.source == R.SRC_EQ for i in items)
-    cp = len(items) - eq
-    return " and ".join(p for p in (f"{eq} EQ position{'s' if eq != 1 else ''}" if eq else "",
-                                    f"{cp} CERPAC{'s' if cp != 1 else ''}" if cp else "") if p)
+    parts = []
+    for source, _title, one, many in _REGISTERS:
+        n = sum(i.source == source for i in items)
+        if n:
+            parts.append(f"{n} {one if n == 1 else many}")
+    return ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
 
 
 def _soonest(items: list[_Item]) -> str:
     s = min(items, key=lambda i: i.days)
-    who = s.person if s.source == R.SRC_CERPAC else s.position
-    verb = "expired" if s.days < 0 else "expires"
-    return f"{who} {verb} {_days_text(s.days)} ({s.expiry:%d %b %Y})"
+    if s.departure:
+        verb = "was due to depart" if s.days < 0 else "must depart"
+    else:
+        verb = "expired" if s.days < 0 else "expires"
+    return f"{s.who} {verb} {_days_text(s.days)} ({s.expiry:%d %b %Y})"
 
 
 def build_email(alerts: list[DueAlert], today: date, escalation_note: str = "",
                 client: str = "", test: bool = False) -> tuple[str, str, str]:
     """The reminder email to a client's Owners: every notice / countdown reminder due today."""
     items = [_Item(a.event.source, a.event.position, a.event.person, _KIND_SHORT.get(a.event.kind, a.event.kind),
-                   a.expiry, (a.expiry - today).days, _action(a.event)) for a in alerts]
+                   a.expiry, (a.expiry - today).days, _action(a.event), departure=a.event.kind in R.DEPARTURE_KINDS)
+             for a in alerts]
     n = len(items)
-    eq = sum(i.source == R.SRC_EQ for i in items)
-    parts = [f"{eq} EQ" if eq else "", f"{n - eq} CERPAC" if n - eq else ""]
+    parts = [f"{k} {s}" for s in R.SOURCES if (k := sum(i.source == s for i in items))]
+    dates = "date" if any(i.departure for i in items) else "expiry"
     soonest = min(i.days for i in items)
     expired = sum(i.days < 0 for i in items)
-    when = f"{expired} already expired" if expired else f"next expiry {_days_text(soonest).split(' (')[0]}"
+    when = f"{expired} already {'overdue' if dates == 'date' else 'expired'}" if expired else f"next {dates} {_days_text(soonest).split(' (')[0]}"
     subject = (f"{'[TEST] ' if test else ''}Immigration Tracker{' · ' + client if client else ''}: "
-               f"{' + '.join(p for p in parts if p)} notification{'s' if n != 1 else ''} ({when})")
+               f"{' + '.join(parts)} notification{'s' if n != 1 else ''} ({when})")
     heading = f"{n} item{'s' if n != 1 else ''} need{'s' if n == 1 else ''} attention"
     summary = f"{_esc(_counts(items))}. Soonest: <b>{_esc(_soonest(items))}</b>."
     footer = ["EQ notices go out 7 months before EQ expiry (FMI approval + 2 years); CERPAC notices 4 months and "
-              "1 month before CERPAC expiry.", escalation_note,
+              "1 month before CERPAC expiry. "
+              + " ".join(f"{p.plural}: {p.notice_days} days before the expected departure (arrival + {p.stay_days} days), "
+                         "or before expiry while unused." for p in R.PERMIT_TYPES), escalation_note,
               "Open Immigration Tracker to review or update these records."]
     body_html = _frame(client, heading, summary, _sections(items), footer, today, test=test)
     body_text = "\n".join(
@@ -443,7 +466,7 @@ def build_escalation_email(items: list[Escalation], today: date, client: str = "
     tag = f"{'[TEST] ' if test else ''}Immigration Tracker{' · ' + client if client else ''}"
     rows = [_Item(i.event.source, i.event.position, i.event.person,
                   _KIND_SHORT.get(i.event.kind, i.event.kind), i.expiry, (i.expiry - today).days,
-                  _action(i.event), f"{i.days_waiting} days") for i in items]
+                  _action(i.event), f"{i.days_waiting} days", i.event.kind in R.DEPARTURE_KINDS) for i in items]
     if stage == 1:
         subject = f"{tag}: reminder - {n} item{'s' if n != 1 else ''} still not started"
         heading = f"Reminder: {n} item{'s' if n != 1 else ''} still not started"
@@ -781,7 +804,7 @@ def install_scheduled_task(at: str = "08:00") -> None:
     start = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d") + f"T{at}:00"
     xml = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Sends Immigration Tracker EQ and CERPAC notifications.</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Sends Immigration Tracker EQ, CERPAC, TWP and business visa notifications.</Description></RegistrationInfo>
   <Triggers>
     <CalendarTrigger><StartBoundary>{start}</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
     <LogonTrigger><UserId>{xml_escape(user)}</UserId><Delay>PT5M</Delay></LogonTrigger>

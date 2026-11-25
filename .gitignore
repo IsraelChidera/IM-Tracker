@@ -1,0 +1,33 @@
+# Built app: recreate with build_app.bat
+/ImmigrationTracker.exe
+/_internal/
+build/
+dist/
+
+# Local safety copies (Git history replaces these)
+/_build_backup_*/
+/_source_backup_*/
+
+# Python: recreate with setup.bat
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Client data: never push (names, permits, dates)
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+*.db
+*.db-*
+*.log
+*.lock
+.env
+
+# Windows / editors
+Thumbs.db
+desktop.ini
+~$*
+.vscode/
+.claude/

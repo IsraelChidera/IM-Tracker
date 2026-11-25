@@ -1,6 +1,7 @@
-"""Import from / export to the 'EQ & CERPAC Tracker' sheet of the original Excel workbook.
+"""Import from / export to the Excel tracker workbook: the 'EQ & CERPAC Tracker', 'TWP' and 'Business Visa' sheets.
 
-Only EQ positions and CERPACs are tracked. In the workbook both sit on one sheet: columns A-M describe the EQ
+The TWP and Business Visa sheets are optional; a register whose sheet is missing is left untouched. EQ positions and
+CERPACs sit on one sheet: columns A-M describe the EQ
 position and the EXPAT / CERPAC EXPIRY columns the expat holding it. On import each row becomes an EQ position and,
 unless it is vacant, a CERPAC linked to it. Other sheets (such as the client's "EEPNL QUOTAS" register) are ignored.
 Export writes the same combined sheet (so the file stays live in Excel) plus a separate CERPAC sheet.
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import zipfile
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import openpyxl
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
@@ -19,7 +20,7 @@ from openpyxl.utils.datetime import from_excel
 from openpyxl.utils.exceptions import InvalidFileException
 
 from . import rules as R
-from .db import Cerpac, EQPosition
+from .db import Cerpac, EQPosition, Permit
 
 EQ_SHEET = "EQ & CERPAC Tracker"
 CERPAC_SHEET = "CERPAC"
@@ -30,6 +31,7 @@ class ImportReport:
     positions: list[EQPosition] = field(default_factory=list)
     # Each CERPAC with the index in `positions` of the EQ position its expat holds.
     cerpacs: list[tuple[int | None, Cerpac]] = field(default_factory=list)
+    permits: dict[str, list[Permit]] = field(default_factory=dict)  # source -> records; only sheets in the file
     warnings: list[str] = field(default_factory=list)
     sheet: str = ""
 
@@ -101,6 +103,7 @@ _EQ_COLUMNS = [
     ("title", lambda h: "EQ POSITION TITLE" in h),
     ("first_grant", lambda h: h.startswith("FIRST GRANT")),
     ("fmi", lambda h: "MOST RECENT FMI" in h),
+    ("expiry", lambda h: h == "EXPIRY" or h.startswith("EQ EXPIRY")),
     ("expat", lambda h: h == "EXPAT"),
     ("cerpac", lambda h: h == "CERPAC EXPIRY"),
     ("notes", lambda h: h == "NOTES"),  # written by export_workbook
@@ -153,7 +156,9 @@ def import_workbook(path: str) -> ImportReport:
         raise ImportFailed(f"The EQ & CERPAC sheet '{sheet}' is missing required column(s): "
                            f"{', '.join(missing)}. Your current data has not been changed.")
     rep = ImportReport(sheet=sheet)
-    _read_positions(wb[sheet], header_row, cols, rep)
+    # Formulas are only needed for EQ expiry cells that Excel has not calculated yet (e.g. a fresh app export).
+    _read_positions(wb[sheet], header_row, cols, rep, lambda: openpyxl.load_workbook(path)[sheet])
+    _read_permits(wb, rep)
     if not rep.positions:
         raise ImportFailed("The EQ & CERPAC columns were found but no rows contain a position title. "
                            "Your current data has not been changed.")
@@ -165,8 +170,35 @@ def _val(ws, row: int, cols: dict[str, int], name: str):
     return ws.cell(row=row, column=col).value if col else None
 
 
-def _read_positions(ws, header_row: int, cols: dict[str, int], rep: ImportReport) -> None:
+def _day_before(p: EQPosition, cell, formula, where: str, rep: ImportReport) -> bool | None:
+    """Whether the file's EQ expiry is the day before FMI approval + 2 years (None: the file doesn't say)."""
+    normal = R.add_years(p.fmi_approval, R.EQ_VALIDITY_YEARS)
+    expiry = _as_date(cell)
+    if normal is None:
+        return None
+    if expiry is None:
+        text = formula().replace(" ", "")
+        return text.endswith(("-1)", "-1))", "-1")) if text.startswith("=") else None
+    if expiry == normal:
+        return False
+    if expiry == normal - timedelta(days=1):
+        return True
+    rep.warnings.append(f"{where}: EQ expiry {expiry:%d-%b-%Y} in the file differs from FMI approval + 2 years "
+                        f"({normal:%d-%b-%Y}); the app uses {normal:%d-%b-%Y}")
+    return None
+
+
+def _read_positions(ws, header_row: int, cols: dict[str, int], rep: ImportReport, load_formulas) -> None:
     name = ws.title
+    formulas: list = []
+
+    def expiry_formula(row: int) -> str:
+        if "expiry" not in cols:
+            return ""
+        if not formulas:
+            formulas.append(load_formulas())
+        return str(formulas[0].cell(row=row, column=cols["expiry"]).value or "")
+
     for r in range(header_row + 1, ws.max_row + 1):
         title = _text(_val(ws, r, cols, "title"))
         if not title:
@@ -178,6 +210,8 @@ def _read_positions(ws, header_row: int, cols: dict[str, int], rep: ImportReport
             fmi_approval=_as_date(_val(ws, r, cols, "fmi")),
             notes=_text(_val(ws, r, cols, "notes")),
         )
+        p.day_before = _day_before(p, _val(ws, r, cols, "expiry"), lambda: expiry_formula(r),
+                                   f"{name} row {r} ({title})", rep)
         expat = _text(_val(ws, r, cols, "expat"))
         expat = "" if R.is_vacant(expat) else expat
         cerpac_expiry = _as_date(_val(ws, r, cols, "cerpac"))
@@ -194,6 +228,80 @@ def _read_positions(ws, header_row: int, cols: dict[str, int], rep: ImportReport
         if expat or cerpac_expiry:
             rep.cerpacs.append((len(rep.positions), Cerpac(None, sn, expat, cerpac_expiry=cerpac_expiry)))
         rep.positions.append(p)
+
+
+_PERMIT_COLUMNS = [
+    ("sn", lambda h: h == "S/N"),
+    ("expat", lambda h: h == "NAME OF EXPAT"),
+    ("approval_date", lambda h: h in ("APPROVAL DATE", "ISSUE DATE")),
+    ("expiry", lambda h: h == "EXPIRY DATE"),
+    ("arrival", lambda h: h == "ARRIVAL DATE"),
+    ("departure", lambda h: h.startswith("EXPECTED DEPARTURE")),
+    ("departed", lambda h: h == "ACTUAL DEPARTURE"),  # written by export_workbook
+    ("notes", lambda h: h == "NOTES"),
+]
+
+
+def _permit_type(sheet: str, headers: set[str]) -> R.PermitType | None:
+    name = _norm(sheet)
+    if "TWP" in name or "WORK PERMIT" in name:
+        return R.TWP
+    if "VISA" in name:
+        return R.BUSINESS_VISA
+    return R.TWP if "APPROVAL DATE" in headers else R.BUSINESS_VISA if "ISSUE DATE" in headers else None
+
+
+def _read_permits(wb, rep: ImportReport) -> None:
+    """TWP and Business Visa sheets: recognised by their 'Name of expat' and 'Arrival date' columns."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
+            headers = {_norm(c.value): c.column for c in row if c.value is not None}
+            if "NAME OF EXPAT" in headers and "ARRIVAL DATE" in headers:
+                break
+        else:
+            continue
+        ptype = _permit_type(ws.title, set(headers))
+        if ptype is None or ptype.source in rep.permits:
+            continue
+        cols: dict[str, int] = {}
+        for h, column in headers.items():
+            for key, match in _PERMIT_COLUMNS:
+                if key not in cols and match(h):
+                    cols[key] = column
+                    break
+        rep.permits[ptype.source] = out = []
+        for r in range(row[0].row + 1, ws.max_row + 1):
+            name = _text(_val(ws, r, cols, "expat"))
+            if not name:
+                continue
+            p = Permit(None, _sn(_val(ws, r, cols, "sn")), name, notes=_text(_val(ws, r, cols, "notes")),
+                       **{k: _as_date(_val(ws, r, cols, k)) for k in ("approval_date", "expiry", "arrival", "departed")})
+            out.append(p)
+            _check_permit(rep, ptype, p, f"{ws.title} row {r} ({name})")
+            shown = _as_date(_val(ws, r, cols, "departure"))
+            calc = p.arrival and p.arrival + timedelta(days=ptype.stay_days)
+            if shown and calc and shown != calc:
+                rep.warnings.append(f"{ws.title} row {r} ({name}): expected departure {shown:%d-%b-%Y} in the file differs "
+                                    f"from arrival + {ptype.stay_days} days ({calc:%d-%b-%Y}); the app uses {calc:%d-%b-%Y}")
+
+
+def _check_permit(rep: ImportReport, t: R.PermitType, p: Permit, where: str) -> None:
+    _check_dates(rep, where, approval_date=p.approval_date, expiry_date=p.expiry, arrival_date=p.arrival,
+                 actual_departure=p.departed)
+    missing = [label for label, v in ((t.approval_label.lower(), p.approval_date), ("expiry date", p.expiry),
+                                      ("arrival date", p.arrival)) if v is None]
+    if missing:
+        rep.warnings.append(f"{where}: no {', '.join(missing)}")
+    if p.approval_date and p.expiry and p.expiry < p.approval_date:
+        rep.warnings.append(f"{where}: the expiry is earlier than the {t.approval_label.lower()}")
+    if p.approval_date and p.arrival and p.arrival < p.approval_date:
+        rep.warnings.append(f"{where}: the arrival is earlier than the {t.approval_label.lower()}")
+    if p.expiry and p.arrival:
+        if p.arrival > p.expiry:
+            rep.warnings.append(f"{where}: the arrival is later than the expiry")
+        elif (dep := p.arrival + timedelta(days=t.stay_days)) > p.expiry:
+            rep.warnings.append(f"{where}: the expected departure {dep:%d-%b-%Y} is after the expiry "
+                                f"{p.expiry:%d-%b-%Y}; please confirm the permitted stay")
 
 
 # --- Export -----------------------------------------------------------------
@@ -229,7 +337,8 @@ def _style_header_cell(c) -> None:
 
 
 def export_workbook(path: str, positions: list[EQPosition], cerpacs: list[Cerpac] = (),
-                    lifespan_years: int = R.DEFAULT_LIFESPAN_YEARS) -> None:
+                    lifespan_years: int = R.DEFAULT_LIFESPAN_YEARS,
+                    permits: dict[str, list[Permit]] | None = None) -> None:
     """Writes inputs + the original Excel formulas in the original layout so the file stays live in Excel.
     The EXPAT / CERPAC EXPIRY columns show the CERPAC linked to each position; every CERPAC (including any not
     linked to a position) is also listed on the CERPAC sheet."""
@@ -252,10 +361,11 @@ def export_workbook(path: str, positions: list[EQPosition], cerpacs: list[Cerpac
         cerpac_expiry = min((c.cerpac_expiry for c in held if c.cerpac_expiry), default=None)
         values = [
             p.sn, p.title, p.first_grant, p.fmi_approval,
-            f"=IF(D{i}=\"\",\"\",DATE(YEAR(D{i})+2, MONTH(D{i}), DAY(D{i})))",
+            # "-1" outside DATE(): the template's DAY(D-1) jumps to the wrong date when D is the 1st of a month.
+            f"=IF(D{i}=\"\",\"\",DATE(YEAR(D{i})+2, MONTH(D{i}), DAY(D{i})){'-1' if p.day_before else ''})",
             f"=IF(C{i}=\"\",\"\",DATE(YEAR(C{i})+{n}, MONTH(C{i}), DAY(C{i})))",
             f"=IF(C{i}=\"\",\"\",DATE(YEAR(C{i})+{n}, MONTH(C{i}), DAY(C{i})))",
-            f"=IF(OR(E{i}=\"\",G{i}=\"\"),\"\",IF(E{i}<G{i}, \"Renewable\", \"Not Renewable\"))",
+            f"=IF(OR(E{i}=\"\",G{i}=\"\"),\"\",IF(E{i}{'+1' if p.day_before else ''}<G{i}, \"Renewable\", \"Not Renewable\"))",
             f"=IF(E{i}=\"\",\"\",IF(E{i}<=EDATE(TODAY(),6),\"Closed\",\"Open\"))",
             f"=IF(E{i}=\"\",\"\",DATE(YEAR(E{i}), MONTH(E{i})-6, DAY(E{i})))",
             f"=IFERROR(IF(H{i}=\"Not Renewable\", DATEDIF(TODAY(), E{i}, \"M\"), DATEDIF(TODAY(),G{i},\"M\")),\"Expired\")",
@@ -284,11 +394,48 @@ def export_workbook(path: str, positions: list[EQPosition], cerpacs: list[Cerpac
         ws.column_dimensions[get_column_letter(idx)].width = w
     ws.freeze_panes = f"C{first}"
     _cerpac_sheet(wb, positions, cerpacs)
+    for t in R.PERMIT_TYPES:
+        _permit_sheet(wb, t, (permits or {}).get(t.source, []))
     wb.save(path)
 
 
 CERPAC_HEADERS = ["S/N", "EXPAT", "EQ POSITION", "CERPAC EXPIRY", "CERPAC NOTIFICATION #1\n(4 months to expiry)",
                   "CERPAC NOTIFICATION #2\n(1 month to expiry)", "NOTES"]
+
+
+PERMIT_SHEETS = {R.SRC_TWP: "TWP", R.SRC_BV: "Business Visa"}
+
+
+def permit_headers(t: R.PermitType) -> list[str]:
+    return ["S/N", "Name of expat", t.approval_label, "Expiry date", "Arrival date",
+            f"Expected departure date (max {t.stay_days} days from arrival date)", "Actual departure", "NOTES"]
+
+
+def _permit_sheet(wb, t: R.PermitType, recs: list[Permit]) -> None:
+    """The template's TWP / Business Visa layout (header on row 2), plus the actual departure and notes."""
+    ws = wb.create_sheet(PERMIT_SHEETS[t.source])
+    header = 2
+    for col, h in enumerate(permit_headers(t), start=1):
+        _style_header_cell(ws.cell(row=header, column=col, value=h))
+    ws.row_dimensions[header].height = 48
+    for i, p in enumerate(recs, start=header + 1):
+        values = [p.sn, p.expat, p.approval_date, p.expiry, p.arrival,
+                  f"=IF(E{i}=\"\",\"\",E{i}+{t.stay_days})", p.departed, p.notes or None]
+        for col, v in enumerate(values, start=1):
+            cell = ws.cell(row=i, column=col, value=v)
+            cell.border = _BORDER
+            if 3 <= col <= 7:
+                cell.number_format = _DATE_FMT
+    first, last = header + 1, max(header + 1, header + len(recs))
+    # Red: expired before use, departure overdue, or leaving after the expiry.
+    ws.conditional_formatting.add(f"D{first}:D{last}", FormulaRule(
+        formula=[f"AND(D{first}<>\"\",E{first}=\"\",D{first}<TODAY())"], font=_RED))
+    ws.conditional_formatting.add(f"F{first}:F{last}", FormulaRule(
+        formula=[f"AND(E{first}<>\"\",G{first}=\"\",OR(F{first}<TODAY(),AND(D{first}<>\"\",F{first}>D{first})))"],
+        font=_RED))
+    for idx, w in enumerate([6, 34, 14, 14, 14, 24, 18, 30], start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = w
+    ws.freeze_panes = f"C{first}"
 
 
 def _cerpac_sheet(wb, positions: list[EQPosition], cerpacs: list[Cerpac]) -> None:

@@ -92,13 +92,16 @@ def is_vacant(expat: str | None) -> bool:
     return not expat or expat.strip().lower() == "vacant"
 
 
-def lifecycle(expiry: date | None, lifespan_end: date | None, today: date) -> str | None:
-    """Renewal position of an EQ: renewable, final term, or expired (renewable or not)."""
+def lifecycle(expiry: date | None, lifespan_end: date | None, today: date,
+              term_end: date | None = None) -> str | None:
+    """Renewal position of an EQ: renewable, final term, or expired (renewable or not). `term_end` is the 2-year
+    anniversary compared with the lifespan (differs from `expiry` only when the EQ expires a day early)."""
     if expiry is None or lifespan_end is None:
         return None
+    final = (term_end or expiry) >= lifespan_end
     if expiry < today:
-        return LC_EXPIRED_FINAL if expiry >= lifespan_end or today >= lifespan_end else LC_EXPIRED_RENEWABLE
-    return LC_FINAL_TERM if expiry >= lifespan_end else LC_RENEWABLE
+        return LC_EXPIRED_FINAL if final or today >= lifespan_end else LC_EXPIRED_RENEWABLE
+    return LC_FINAL_TERM if final else LC_RENEWABLE
 
 
 def eq_status(expiry: date | None, today: date, heads_up: bool = True) -> str:
@@ -147,14 +150,18 @@ class EQComputed:
 
 
 def compute_eq(first_grant: date | None, fmi_approval: date | None, today: date,
-               lifespan_years: int = DEFAULT_LIFESPAN_YEARS, expat: str | None = None) -> EQComputed:
-    """`expat` is the holder of the position (from the CERPAC records); blank = vacant."""
+               lifespan_years: int = DEFAULT_LIFESPAN_YEARS, expat: str | None = None,
+               day_before: bool = False) -> EQComputed:
+    """`expat` is the holder of the position (from the CERPAC records); blank = vacant.
+    `day_before`: this EQ expires the day before the 2-year anniversary (workbook rows with DAY(D)-1)."""
     c = EQComputed(vacant=is_vacant(expat))
-    c.expiry = add_years(fmi_approval, EQ_VALIDITY_YEARS)
+    anniversary = add_years(fmi_approval, EQ_VALIDITY_YEARS)
+    c.expiry = anniversary - timedelta(days=1) if anniversary and day_before else anniversary
     c.validity_ncdmb = add_years(first_grant, lifespan_years)
     c.validity = add_years(first_grant, lifespan_years)
     if c.expiry and c.validity:
-        c.renewable = RENEWABLE if c.expiry < c.validity else NOT_RENEWABLE
+        # Compared on the anniversary, so an EQ expiring a day early is not "renewable" for that single day.
+        c.renewable = RENEWABLE if anniversary < c.validity else NOT_RENEWABLE
     if c.expiry:
         c.blackout = CLOSED if c.expiry <= edate(today, BLACKOUT_MONTHS) else OPEN
         c.blackout_date = add_months(c.expiry, -BLACKOUT_MONTHS)
@@ -163,7 +170,7 @@ def compute_eq(first_grant: date | None, fmi_approval: date | None, today: date,
         target = c.expiry if c.renewable == NOT_RENEWABLE or c.validity is None else c.validity
         c.shelf_life_months = datedif_months(today, target)
     c.status = eq_status(c.expiry, today)
-    c.lifecycle = lifecycle(c.expiry, c.validity, today)
+    c.lifecycle = lifecycle(c.expiry, c.validity, today, anniversary)
     return c
 
 
@@ -182,13 +189,104 @@ def compute_cerpac(cerpac_expiry: date | None, today: date) -> CerpacComputed:
                           cerpac_status(cerpac_expiry, today))
 
 
+# --- Temporary Work Permits and business visas (TWP and Business Visa sheets) --------
+
+SRC_EQ = "EQ"
+SRC_CERPAC = "CERPAC"
+SRC_TWP = "TWP"
+SRC_BV = "Business visa"
+
+PT_AWAITING = "Awaiting arrival"
+PT_EXPIRING = "Expiring unused"      # no valid arrival date and the expiry is within the notice period
+PT_EXPIRED = "Expired unused"        # expired without a recorded arrival
+PT_IN_COUNTRY = "In country"
+PT_DUE = "Departure due"             # in country, expected departure within the notice period
+PT_OVERSTAY = "Overstay"             # expected departure has passed and no departure is recorded
+PT_DEPARTED = "Departed"
+PERMIT_STATUSES = [PT_AWAITING, PT_EXPIRING, PT_EXPIRED, PT_IN_COUNTRY, PT_DUE, PT_OVERSTAY, PT_DEPARTED, NOT_SET]
+PERMIT_GOOD = (PT_AWAITING, PT_IN_COUNTRY)      # counted as on track
+PERMIT_BAD = (PT_EXPIRED, PT_OVERSTAY)          # counted as expired
+PT_CONFLICT = "Expires before departure"        # a date check shown next to the status
+
+
+@dataclass(frozen=True)
+class PermitType:
+    source: str
+    page: str             # page key, dashboard group
+    table: str            # database table
+    name: str             # full name of one document
+    plural: str
+    short: str            # used in sentences and milestone names
+    approval_label: str   # TWP: approval date, business visa: issue date
+    stay_days: int        # maximum stay from the arrival date
+    notice_days: int      # notice before the expected departure (or before the expiry, while unused)
+
+    @property
+    def ev_departure_notify(self) -> str:
+        return f"{self.short} departure notification ({self.notice_days} days)"
+
+    @property
+    def ev_departure(self) -> str:
+        return f"{self.short} expected departure"
+
+    @property
+    def ev_expiry_notify(self) -> str:
+        return f"{self.short} expiry notification ({self.notice_days} days)"
+
+    @property
+    def ev_expiry(self) -> str:
+        return f"{self.short} expiry"
+
+
+TWP = PermitType(SRC_TWP, "twp", "twps", "Temporary Work Permit", "Temporary Work Permits", "TWP",
+                 "Approval date", 90, 30)
+BUSINESS_VISA = PermitType(SRC_BV, "visa", "business_visas", "Business Visa", "Business Visas", "Business visa",
+                           "Issue date", 30, 14)
+PERMIT_TYPES = (TWP, BUSINESS_VISA)
+PERMITS = {p.source: p for p in PERMIT_TYPES}
+
+
+@dataclass
+class PermitComputed:
+    departure: date | None = None      # F  expected departure = arrival + maximum stay
+    notice: date | None = None         # notice date before the date that matters now (departure, or expiry if unused)
+    due: date | None = None            # the date that matters now; None when nothing is outstanding
+    used: bool = False                 # `due` is the departure (arrival recorded), not the expiry
+    conflict: bool = False             # the document expires before the expected departure
+    status: str = NOT_SET
+
+
+def compute_permit(t: PermitType, expiry: date | None, arrival: date | None, departed: date | None,
+                   today: date) -> PermitComputed:
+    c = PermitComputed()
+    if arrival:
+        c.departure = arrival + timedelta(days=t.stay_days)
+    if departed and departed <= today:
+        c.status = PT_DEPARTED
+        return c
+    c.conflict = bool(expiry and c.departure and expiry < c.departure)
+    # A planned arrival after the expiry can't be used: the expiry is still what matters.
+    c.used = bool(arrival) and not (arrival > today and expiry and arrival > expiry)
+    c.due = c.departure if c.used else expiry
+    if c.due is None:
+        return c
+    c.notice = c.due - timedelta(days=t.notice_days)
+    if c.used:
+        if arrival > today:
+            c.status = PT_AWAITING
+        else:
+            c.status = PT_OVERSTAY if c.due < today else PT_DUE if c.notice <= today else PT_IN_COUNTRY
+    else:
+        c.status = PT_EXPIRED if c.due < today else PT_EXPIRING if c.notice <= today else PT_AWAITING
+    return c
+
+
 # --- Milestones ---------------------------------------------------------------
 # What the app tracks. To track something new later, add a source here, its milestones below, and build its
 # events in services.TrackerService._build_events.
 
-SRC_EQ = "EQ"
-SRC_CERPAC = "CERPAC"
-SOURCES = (SRC_EQ, SRC_CERPAC)
+SOURCES = (SRC_EQ, SRC_CERPAC, SRC_TWP, SRC_BV)
+PAGE_OF = {SRC_EQ: "eq", SRC_CERPAC: "cerpac", **{p.source: p.page for p in PERMIT_TYPES}}
 
 EV_HEADS_UP = "EQ blackout heads-up"
 EV_EQ_NOTIFY = "EQ notification (7 months)"
@@ -198,11 +296,16 @@ EV_CERPAC_NOTIFY = "CERPAC notification (4 months)"
 EV_CERPAC_FINAL_NOTIFY = "CERPAC notification (1 month)"
 EV_CERPAC_EXPIRY = "CERPAC expiry"
 
-# Notices are sent once when their date is reached (until the expiry passes).
-NOTICE_KINDS = (EV_EQ_NOTIFY, EV_CERPAC_NOTIFY, EV_CERPAC_FINAL_NOTIFY)
-EXPIRY_KINDS = (EV_EXPIRY, EV_CERPAC_EXPIRY)
+DEPARTURE_KINDS = tuple(k for p in PERMIT_TYPES for k in (p.ev_departure_notify, p.ev_departure))
+
+# Notices are sent once when their date is reached (until the expiry / departure passes).
+NOTICE_KINDS = (EV_EQ_NOTIFY, EV_CERPAC_NOTIFY, EV_CERPAC_FINAL_NOTIFY,
+                *(k for p in PERMIT_TYPES for k in (p.ev_departure_notify, p.ev_expiry_notify)))
+EXPIRY_KINDS = (EV_EXPIRY, EV_CERPAC_EXPIRY, *(k for p in PERMIT_TYPES for k in (p.ev_departure, p.ev_expiry)))
+PERMIT_KINDS = tuple(k for p in PERMIT_TYPES
+                     for k in (p.ev_departure_notify, p.ev_expiry_notify, p.ev_departure, p.ev_expiry))
 ALL_KINDS = (EV_EQ_NOTIFY, EV_CERPAC_NOTIFY, EV_CERPAC_FINAL_NOTIFY, EV_EXPIRY, EV_CERPAC_EXPIRY, EV_BLACKOUT,
-             EV_HEADS_UP)
+             EV_HEADS_UP, *PERMIT_KINDS)
 
 STATE_UPCOMING = "Upcoming"
 STATE_DUE = "Due now"

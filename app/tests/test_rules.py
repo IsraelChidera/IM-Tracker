@@ -1,6 +1,4 @@
-import os
 from datetime import date, datetime
-from pathlib import Path
 
 import openpyxl
 import pytest
@@ -9,12 +7,10 @@ from immigration_tracker import rules as R
 from immigration_tracker.db import Database
 from immigration_tracker.excel_io import export_workbook, import_workbook
 from immigration_tracker.services import TrackerService
-from records import add_eq
+from records import WORKBOOK, add_eq
 
-WORKBOOK = Path(os.environ.get("IT_WORKBOOK") or
-                Path(__file__).resolve().parents[2] / "Expatriate Quota & CERPAC Tracker.xlsx")
 # Date on which Excel last recalculated the cached values in the workbook.
-CACHE_TODAY = date(2026, 10, 15)
+CACHE_TODAY = date(2026, 11, 24)
 
 
 def test_excel_date_rolls_over_like_excel():
@@ -72,7 +68,8 @@ def test_matches_excel_cached_values():
     for r in range(8, ws.max_row + 1):
         if not ws[f"B{r}"].value or not isinstance(ws[f"D{r}"].value, datetime):
             continue
-        c = R.compute_eq(_d(ws[f"C{r}"].value), _d(ws[f"D{r}"].value), CACHE_TODAY, expat=ws[f"N{r}"].value)
+        c = R.compute_eq(_d(ws[f"C{r}"].value), _d(ws[f"D{r}"].value), CACHE_TODAY, expat=ws[f"N{r}"].value,
+                         day_before=r >= 51)  # rows 51-56 use DAY(D-1)
         cp = R.compute_cerpac(_d(ws[f"O{r}"].value) if isinstance(ws[f"O{r}"].value, datetime) else None,
                               CACHE_TODAY)
         assert c.expiry == _d(ws[f"E{r}"].value), r
@@ -89,7 +86,7 @@ def test_matches_excel_cached_values():
         if isinstance(ws[f"P{r}"].value, datetime):
             assert cp.notification == _d(ws[f"P{r}"].value), r
         checked += 1
-    assert checked >= 30
+    assert checked == 49
 
 
 @pytest.mark.skipif(not WORKBOOK.exists(), reason="source workbook not present")
@@ -139,7 +136,7 @@ def test_eq_lifecycle_separates_final_term_from_expired():
     assert R.compute_eq(fg, date(2024, 1, 1), date(2028, 2, 1)).lifecycle == R.LC_EXPIRED_FINAL
 
 
-def test_only_eq_and_cerpac_are_tracked(tmp_path):
+def test_eq_and_cerpac_actions_stay_separate(tmp_path):
     from immigration_tracker.db import EQPosition
     db = Database(tmp_path / "t.db")
     today = date(2026, 11, 16)
@@ -148,9 +145,9 @@ def test_only_eq_and_cerpac_are_tracked(tmp_path):
     svc = TrackerService(db, today=today)
     tiles = {t.key: t.count for t in svc.tiles()}
     assert tiles["eq_expired"] == 1 and tiles["cerpac_expired"] == 1
-    assert {t.group for t in svc.tiles()} == {"eq", "cerpac"}
+    assert {t.group for t in svc.tiles()} == {"eq", "cerpac", "twp", "visa"}
     assert {(a.source, a.position) for a in svc.action_items()} == {("EQ", "A"), ("CERPAC", "B")}
-    assert {e.source for e in svc.events} == {R.SRC_EQ, R.SRC_CERPAC} and set(R.SOURCES) == {"EQ", "CERPAC"}
+    assert {e.source for e in svc.events} == {R.SRC_EQ, R.SRC_CERPAC}
 
 
 def test_lifespan_setting_changes_eq_lifespan_end(tmp_path):

@@ -8,10 +8,13 @@ from dataclasses import dataclass, fields
 from datetime import date, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+from . import rules as R
+
+SCHEMA_VERSION = 10
 DEFAULT_CLIENT = "Default client"
-RECORD_TABLES = ("eq_positions", "cerpacs")  # tables of tracked records
-_LABEL_COLUMN = {"eq_positions": "title", "cerpacs": "expat"}  # how a record is named in messages and history
+RECORD_TABLES = ("eq_positions", "cerpacs", *(p.table for p in R.PERMIT_TYPES))  # tables of tracked records
+_LABEL_COLUMN = {"eq_positions": "title", "cerpacs": "expat",
+                 **{p.table: "expat" for p in R.PERMIT_TYPES}}  # how a record is named in messages and history
 _CLIENT_TABLES = ("eq_positions", "quotas", "activity_log", "sent_alerts")
 
 MIGRATIONS: dict[int, str] = {
@@ -138,6 +141,22 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX IF NOT EXISTS ix_cerpacs_client ON cerpacs(client_id);
     CREATE INDEX IF NOT EXISTS ix_cerpacs_eq ON cerpacs(eq_id);
     """,
+    # v10 (Nov 2026): Temporary Work Permits and business visas, one table each; EQ positions may expire the day
+    # before the 2-year anniversary (column added in _upgrade_permits_v10 so it is safe to re-run).
+    10: "".join(f"""
+    CREATE TABLE IF NOT EXISTS {p.table} (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sn INTEGER,
+        expat TEXT NOT NULL DEFAULT '',
+        approval_date TEXT,
+        expiry TEXT,
+        arrival TEXT,
+        departed TEXT,
+        notes TEXT DEFAULT '',
+        client_id INTEGER REFERENCES clients(id)
+    );
+    CREATE INDEX IF NOT EXISTS ix_{p.table}_client ON {p.table}(client_id);
+    """ for p in R.PERMIT_TYPES),
 }
 
 ROLES = ("Owner", "Manager", "Partner")
@@ -145,7 +164,7 @@ STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_DONE = "Not started", "In progres
 ACTION_STATUSES = (STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_DONE)
 
 DEFAULT_NOTIFY_KINDS = ("EQ notification (7 months),CERPAC notification (4 months),CERPAC notification (1 month),"
-                        "EQ expiry,CERPAC expiry")
+                        "EQ expiry,CERPAC expiry," + ",".join(R.PERMIT_KINDS))
 
 # Milestone names used before v3 -> current names (saved in the notify_kinds setting).
 _RENAMED_KINDS = {
@@ -184,6 +203,25 @@ class EQPosition:
     fmi_approval: date | None
     notes: str = ""
     client_id: int | None = None
+    day_before: bool | None = False  # expires the day before the 2-year anniversary (None: unknown, from a file)
+
+
+@dataclass
+class Permit:
+    """One Temporary Work Permit or business visa (same fields, one table per type)."""
+    id: int | None
+    sn: int | None
+    expat: str
+    approval_date: date | None = None   # TWP approval date / visa issue date
+    expiry: date | None = None
+    arrival: date | None = None
+    departed: date | None = None        # actual departure, recorded in the app
+    notes: str = ""
+    client_id: int | None = None
+
+    @property
+    def title(self) -> str:
+        return self.expat
 
 
 @dataclass
@@ -224,27 +262,34 @@ class ClientUser:
 
 
 
-_DATE_FIELDS = {"first_grant", "fmi_approval", "cerpac_expiry"}
+_DATE_FIELDS = {"first_grant", "fmi_approval", "cerpac_expiry", "approval_date", "expiry", "arrival", "departed"}
 
 # Human-readable field names for Activity History (shared with the re-import comparison).
 FIELD_LABELS = {
     "sn": "S/N", "title": "title", "first_grant": "first grant", "fmi_approval": "FMI approval", "expat": "expat",
     "cerpac_expiry": "CERPAC expiry", "notes": "notes", "eq_id": "EQ position",
+    "day_before": "EQ expires the day before", "approval_date": "approval / issue date", "expiry": "expiry date",
+    "arrival": "arrival date", "departed": "actual departure",
 }
 
 # Activity History item types.
 ITEM_EQ, ITEM_CERPAC, ITEM_MILESTONE, ITEM_CLIENT, ITEM_MEMBER = (
     "eq_position", "cerpac", "milestone", "client", "team_member")
+ITEM_PERMIT = {p.source: p.page for p in R.PERMIT_TYPES}  # activity history type of a TWP / business visa
 
 
 def show_value(v) -> str:
     """A stored value as shown in Activity History."""
     if v in (None, ""):
         return "(blank)"
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
     return v.strftime("%d-%b-%Y") if hasattr(v, "strftime") else str(v)
 
 
 def _to_db(value):
+    if isinstance(value, bool):
+        return int(value)
     return value.isoformat() if isinstance(value, date) else value
 
 
@@ -259,6 +304,8 @@ def _row_to(cls, row: sqlite3.Row):
             v = date.fromisoformat(v)
         elif f.name in _DATE_FIELDS:
             v = None
+        elif f.name == "day_before":
+            v = bool(v)
         elif v is None and f.type == "str":
             v = ""
         kwargs[f.name] = v
@@ -337,6 +384,8 @@ class Database:
                     self._upgrade_tracking_v8()
                 if version == 9:
                     self._upgrade_cerpacs_v9()
+                if version == 10:
+                    self._upgrade_permits_v10(existing=current >= 1)
                 self.conn.execute(f"PRAGMA user_version = {version}")
         with self.conn:
             for k, v in DEFAULT_SETTINGS.items():
@@ -417,6 +466,17 @@ class Database:
             self._log("Upgraded", detail=f"{n} CERPAC record(s) moved to their own CERPAC table, each linked to its "
                       "EQ position")
 
+    def _upgrade_permits_v10(self, existing: bool) -> None:
+        """Add the EQ day-before flag and switch on the TWP / business visa reminders in the saved selection."""
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(eq_positions)")}
+        if "day_before" not in cols:
+            self.conn.execute("ALTER TABLE eq_positions ADD COLUMN day_before INTEGER NOT NULL DEFAULT 0")
+        row = self.conn.execute("SELECT value FROM settings WHERE key = 'notify_kinds'").fetchone()
+        if existing and row is not None:
+            kinds = [k.strip() for k in (row[0] or "").split(",") if k.strip()]
+            kinds += [k for k in R.PERMIT_KINDS if k not in kinds]
+            self.conn.execute("UPDATE settings SET value = ? WHERE key = 'notify_kinds'", (",".join(kinds),))
+
     def _upgrade_settings_v3(self) -> None:
         """Rename saved milestone selections and switch on the notices agreed on 11 Nov 2026."""
         row = self.conn.execute("SELECT value FROM settings WHERE key = 'notify_kinds'").fetchone()
@@ -443,7 +503,7 @@ class Database:
         cols = [f.name for f in fields(obj) if f.name != "id"]
         cur = self.conn.execute(
             f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-            [_to_db(getattr(obj, c)) for c in cols])
+            [_to_db(bool(getattr(obj, c)) if c == "day_before" else getattr(obj, c)) for c in cols])
         obj.id = cur.lastrowid
         return obj.id
 
@@ -524,6 +584,32 @@ class Database:
 
     def delete_cerpac(self, ids: list[int]) -> None:
         self._delete("cerpacs", ids, ITEM_CERPAC)
+
+    def permits(self, source: str, client_id: int | None = None) -> list[Permit]:
+        where, args = self._scope(client_id)
+        rows = self.conn.execute(f"SELECT * FROM {R.PERMITS[source].table} WHERE {where} ORDER BY sn, id",
+                                 args).fetchall()
+        return [_row_to(Permit, r) for r in rows]
+
+    def save_permit(self, source: str, p: Permit) -> int:
+        if p.client_id is None:
+            p.client_id = self.default_client_id()
+        return self._save(R.PERMITS[source].table, p, ITEM_PERMIT[source])
+
+    def delete_permits(self, source: str, ids: list[int]) -> None:
+        self._delete(R.PERMITS[source].table, ids, ITEM_PERMIT[source])
+
+    def set_departed(self, source: str, ids: list[int], when: date) -> None:
+        """Record the actual departure on several records at once."""
+        table = R.PERMITS[source].table
+        with self.conn:
+            for rid in ids:
+                rec = self._get(table, Permit, rid)
+                if rec is None or rec.departed == when:
+                    continue
+                self._log("Edited", ITEM_PERMIT[source], rec.expat, FIELD_LABELS["departed"],
+                          show_value(rec.departed), show_value(when), client_id=rec.client_id)
+                self.conn.execute(f"UPDATE {table} SET departed = ? WHERE id = ?", (when.isoformat(), rid))
 
     def set_fmi_approval(self, ids: list[int], approval: date) -> None:
         with self.conn:
@@ -766,8 +852,10 @@ class Database:
             "SELECT event_key, threshold, sent_at FROM sent_alerts WHERE sent_at IS NOT NULL")]
 
     def replace_all(self, positions: list[EQPosition], client_id: int | None = None,
-                    cerpacs: list[tuple[int | None, Cerpac]] = ()) -> None:
-        """Replace one client's EQ positions and CERPACs (first-run Excel import) in a single transaction.
+                    cerpacs: list[tuple[int | None, Cerpac]] = (),
+                    permits: dict[str, list[Permit]] | None = None) -> None:
+        """Replace one client's records (first-run Excel import) in a single transaction. Only the permit
+        registers present in `permits` are replaced.
         `cerpacs` pairs each CERPAC with the index in `positions` of the EQ position it sits on (or None)."""
         cid = client_id if client_id is not None else self.default_client_id()
         with self.conn:
@@ -780,7 +868,14 @@ class Database:
                 c.id, c.client_id = None, cid
                 c.eq_id = positions[index].id if index is not None else None
                 self._insert("cerpacs", c)
-            self._log("Workbook imported", detail=f"{len(positions)} EQ positions and {len(cerpacs)} CERPACs loaded "
+            for source, recs in (permits or {}).items():
+                table = R.PERMITS[source].table
+                self.conn.execute(f"DELETE FROM {table} WHERE client_id = ?", (cid,))
+                for rec in recs:
+                    rec.id, rec.client_id = None, cid
+                    self._insert(table, rec)
+            extra = "".join(f", {len(recs)} {R.PERMITS[s].plural}" for s, recs in (permits or {}).items())
+            self._log("Workbook imported", detail=f"{len(positions)} EQ positions and {len(cerpacs)} CERPACs{extra} loaded "
                       "(replacing this client's records)", client_id=cid)
 
     # backups

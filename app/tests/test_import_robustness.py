@@ -1,16 +1,12 @@
 from datetime import date
-from pathlib import Path
 
 import openpyxl
 import pytest
 
-import os
-
 from immigration_tracker.db import Database, EQPosition
 from immigration_tracker.excel_io import ImportFailed, export_workbook, import_workbook
+from records import WORKBOOK
 
-WORKBOOK = Path(os.environ.get("IT_WORKBOOK") or
-                Path(__file__).resolve().parents[2] / "Expatriate Quota & CERPAC Tracker.xlsx")
 
 
 def _save(tmp_path, build) -> str:
@@ -107,7 +103,7 @@ def test_quota_sheet_is_ignored_and_notes_round_trip(tmp_path):
     rep.positions[0].notes = "keep this note"
     out = tmp_path / "out.xlsx"
     export_workbook(str(out), rep.positions)
-    assert openpyxl.load_workbook(out).sheetnames == ["EQ & CERPAC Tracker", "CERPAC"]
+    assert openpyxl.load_workbook(out).sheetnames == ["EQ & CERPAC Tracker", "CERPAC", "TWP", "Business Visa"]
     assert import_workbook(str(out)).positions[0].notes == "keep this note"
 
 

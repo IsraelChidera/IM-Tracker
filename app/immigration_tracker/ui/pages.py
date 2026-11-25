@@ -1,4 +1,4 @@
-"""Application pages: Dashboard, EQ Positions, CERPAC, Milestones, Activity History, Data & Settings."""
+"""Application pages: Dashboard, EQ Positions, CERPAC, TWP, Business Visa, Milestones, Activity History, Data & Settings."""
 from __future__ import annotations
 
 import sqlite3
@@ -17,13 +17,15 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialo
 
 from .. import notifications as N
 from .. import rules as R
-from ..db import (ACTION_STATUSES, ITEM_CERPAC, ITEM_CLIENT, ITEM_EQ, ITEM_MEMBER, ITEM_MILESTONE, ROLES,
-                  STATUS_DONE, STATUS_IN_PROGRESS, STATUS_NOT_STARTED, Cerpac, EQPosition)
+from ..db import (ACTION_STATUSES, ITEM_CERPAC, ITEM_CLIENT, ITEM_EQ, ITEM_MEMBER, ITEM_MILESTONE, ITEM_PERMIT,
+                  ROLES,
+                  STATUS_DONE, STATUS_IN_PROGRESS, STATUS_NOT_STARTED, Cerpac, EQPosition, Permit)
 from ..excel_io import ImportFailed, export_workbook, import_workbook
 from ..notifications import matter_key
 from ..reimport import CERPAC, NEW, NOT_IN_FILE, UNCHANGED, UPDATED, apply_import, plan_import
-from ..services import TILE_GROUPS, CerpacRow, EQRow, TrackerService
-from .dialogs import CerpacDialog, ClientDialog, EQDialog, FmiUpdateDialog, TeamMemberDialog
+from ..services import TILE_GROUPS, CerpacRow, EQRow, PermitRow, TrackerService
+from .dialogs import (CerpacDialog, ClientDialog, DepartureDialog, EQDialog, FmiUpdateDialog, PermitDialog,
+                      TeamMemberDialog)
 from .theme import STATUS_TONE
 from .widgets import (ROLE_HELP, BreakdownRow, Card, Column, DataTable, EmptyState, MetricCard, ResponsiveGrid,
                       RowTableModel, SplitBar, Visual, debounced, plural)
@@ -88,7 +90,9 @@ def _client_column(svc) -> Column:
 
 # --- Dashboard --------------------------------------------------------------
 
-SLICER_TYPES = [("All", ""), ("EQ", R.SRC_EQ), ("CERPAC", R.SRC_CERPAC)]
+SLICER_TYPES = [("All", "")] + [(s, s) for s in R.SOURCES]
+# Every register keeps one colour across the charts and the Type pills.
+SOURCE_TONE = {R.SRC_EQ: "chart1", R.SRC_CERPAC: "purple", R.SRC_TWP: "teal", R.SRC_BV: "pink"}
 WINDOW_CHOICES = [30, 60, 90, 180, 365]
 
 
@@ -141,12 +145,12 @@ class DashboardPage(Page):
         self.metric_grid = ResponsiveGrid(min_width=165)
         self.metrics: dict[str, MetricCard] = {}
         for key, label, tone, tip in (
-            ("records", "Records tracked", "chart1", "EQ positions and CERPACs tracked (each in its own register)"),
-            ("actions", "Action required", "red", "EQs and CERPACs past a notification, blackout or expiry trigger"),
-            ("expired", "Expired", "orange", "Expired EQs and CERPACs in scope"),
+            ("records", "Records tracked", "chart1", "EQ positions, CERPACs, TWPs and business visas tracked (each in its own register)"),
+            ("actions", "Action required", "red", "Records past a notification, blackout, departure or expiry trigger"),
+            ("expired", "Expired / overstay", "orange", "Expired EQs and CERPACs, unused TWPs and visas that expired, and overstays, in scope"),
             ("due", "Milestones in window", "amber", "Milestones falling inside the selected window"),
             ("vacant", "Vacant", "grey", "EQ positions without an expat"),
-            ("health", "On track", "green", "EQ positions that are On Track plus CERPACs that are Valid; with the EQ or CERPAC slicer, only that register counts"),
+            ("health", "On track", "green", "EQ positions On Track, CERPACs Valid, TWP / visa holders in country or awaiting arrival; departed holders are not counted. With the Type slicer, only that register counts"),
         ):
             card = MetricCard(label, tone, tokens, tip + ". Click to drill through.")
             card.clicked.connect(lambda k=key: self._open_metric(k))
@@ -176,7 +180,21 @@ class DashboardPage(Page):
         self.cerpac_card.body.addWidget(self.cerpac_view)
         for w in (self.pie_card, self.cerpac_card):
             self.status_grid.add(w)
+        self.permit_cards: dict[str, Visual] = {}
+        self.permit_views: dict[str, QChartView] = {}
+        for p in R.PERMIT_TYPES:
+            card = Visual(f"{p.short} status", "Click a bar to open those records")
+            view = _chart_view(290, f"{p.short} status")
+            card.body.addWidget(view)
+            self.permit_cards[p.source], self.permit_views[p.source] = card, view
+            self.status_grid.add(card)
         lay.addWidget(self.status_grid)
+
+        self.dep_card = Visual("Expected departures by week",
+                               "Next 16 weeks · TWP arrival + 90 days, business visa arrival + 30 days")
+        self.dep_view = _chart_view(260, "Expected departures by week")
+        self.dep_card.body.addWidget(self.dep_view)
+        lay.addWidget(self.dep_card)
 
         # Multi-row cards, grouped so EQ and CERPAC figures are never mixed.
         self.group_grid = ResponsiveGrid(min_width=360)
@@ -240,7 +258,7 @@ class DashboardPage(Page):
         steps = (
             ("1", "Add your client", "Create the client and add its team: an Owner, then any Managers and "
                                      "Partners for escalations.", "Open Clients", ("data", {"tab": "Clients"})),
-            ("2", "Import your Excel tracker", "Load the EQ & CERPAC sheet. You'll see a summary "
+            ("2", "Import your Excel tracker", "Load the EQ & CERPAC, TWP and Business Visa sheets. You'll see a summary "
                                                "and any rows that need attention.", "Import workbook",
              ("data", {"tab": "Import & backups"})),
             ("3", "Set up email notifications", "Choose Outlook or SMTP, send a test email and install the "
@@ -264,7 +282,7 @@ class DashboardPage(Page):
             b.clicked.connect(lambda _=False, t=target: self.navigate.emit(*t))
             row.addWidget(b, 0, Qt.AlignVCenter)
             lay.addLayout(row)
-        lay.addWidget(_muted("You can also add records one by one on the EQ Positions and CERPAC pages."))
+        lay.addWidget(_muted("You can also add records one by one on the EQ Positions, CERPAC, TWP and Business Visa pages."))
         return box
 
     # --- header & slicers ---------------------------------------------------------
@@ -364,15 +382,11 @@ class DashboardPage(Page):
         if key == "due":
             self.navigate.emit("alerts", {})
             return
-        cerpac = self._type == R.SRC_CERPAC
-        filters = {}
-        if key == "expired":
-            filters = {"status": R.CERPAC_EXPIRED if cerpac else R.ST_EXPIRED}
-        elif key == "health":
-            filters = {"status": R.CERPAC_VALID if cerpac else R.ST_OK}
-        elif key == "vacant":
-            filters, cerpac = {"status": R.VACANT}, False
-        self.navigate.emit("cerpac" if cerpac else "eq", filters)
+        source = R.SRC_EQ if key == "vacant" else self._type or R.SRC_EQ
+        bad, good = {R.SRC_EQ: (R.ST_EXPIRED, R.ST_OK), R.SRC_CERPAC: (R.CERPAC_EXPIRED, R.CERPAC_VALID)}.get(
+            source, (R.PERMIT_BAD, R.PERMIT_GOOD))
+        status = {"expired": bad, "health": good, "vacant": R.VACANT}.get(key)
+        self.navigate.emit(R.PAGE_OF[source], {"status": status} if status else {})
 
     # --- refresh -------------------------------------------------------------------
 
@@ -384,7 +398,8 @@ class DashboardPage(Page):
         scope = (svc.client_name(svc.client_id) if svc.client_id
                  else (f"All clients ({n_clients})" if n_clients else "No clients yet"))
         self.report_sub.setText(f"{scope} · data as of {svc.today:%d %b %Y} · "
-                                f"{plural(len(svc.eq_rows), 'EQ position')} · {plural(len(svc.cerpac_rows), 'CERPAC')}")
+                                f"{plural(len(svc.eq_rows), 'EQ position')} · {plural(len(svc.cerpac_rows), 'CERPAC')} · "
+                                + " · ".join(plural(len(svc.permit_rows[p.source]), p.short) for p in R.PERMIT_TYPES))
 
         # First run (or a client with no records yet): guide the user instead of showing an empty report.
         empty = not svc.has_records
@@ -395,7 +410,7 @@ class DashboardPage(Page):
         self.window_combo.setEnabled(not empty)
         if empty:
             self.welcome_text.setText(
-                f"{scope} has no EQ positions or CERPACs yet. Three steps get you started:"
+                f"{scope} has no records yet. Three steps get you started:"
                 if svc.client_id else "There's no data yet. Three steps get you started:")
             return
 
@@ -404,8 +419,8 @@ class DashboardPage(Page):
             item.set(t.count, t.hint)
             item.setToolTip(f"{t.tooltip}. Click to open the list.")
             self._tile_targets[t.key] = (t.page, t.filters)
-        self._groups["eq"].setVisible(self._in_scope(R.SRC_EQ))
-        self._groups["cerpac"].setVisible(self._in_scope(R.SRC_CERPAC))
+        for source, key in R.PAGE_OF.items():
+            self._groups[key].setVisible(self._in_scope(source))
         self.group_grid.refresh_layout()
 
         all_items = svc.action_items()
@@ -434,17 +449,27 @@ class DashboardPage(Page):
         self._type_chart(all_items)
         self.pie_card.setVisible(self._in_scope(R.SRC_EQ))
         self.cerpac_card.setVisible(self._in_scope(R.SRC_CERPAC))
+        for source, card in self.permit_cards.items():
+            card.setVisible(self._in_scope(source))
+        self.dep_card.setVisible(any(self._in_scope(s) for s in R.PERMITS))
         self.status_grid.refresh_layout()
         self._pie_chart()
-        self._cerpac_chart()
+        self._status_bars(self.cerpac_view, self.cerpac_card, "CERPAC records", R.CERPAC_STATUSES,
+                          [r.calc.status for r in self.svc.cerpac_rows], "cerpac")
+        for p in R.PERMIT_TYPES:
+            self._status_bars(self.permit_views[p.source], self.permit_cards[p.source], f"{p.short} records",
+                              R.PERMIT_STATUSES, [r.calc.status for r in self.svc.permit_rows[p.source]], p.page)
+        self._departure_chart()
 
     def _update_metrics(self, items, events) -> None:
         eq, cp = self.svc.eq_rows, self.svc.cerpac_rows
         n = len(eq)
         in_eq, in_cp = self._in_scope(R.SRC_EQ), self._in_scope(R.SRC_CERPAC)
-        self.metrics["records"].set((n if in_eq else 0) + (len(cp) if in_cp else 0),
-                                    " · ".join(([plural(n, "EQ position")] if in_eq else [])
-                                               + ([plural(len(cp), "CERPAC")] if in_cp else [])))
+        permits = {s: rows for s, rows in self.svc.permit_rows.items() if self._in_scope(s)}
+        totals = {R.SRC_EQ: n if in_eq else 0, R.SRC_CERPAC: len(cp) if in_cp else 0,
+                  **{s: len(rows) for s, rows in permits.items()}}
+        self.metrics["records"].set(sum(totals.values()), " · ".join(f"{v} {s}" for s, v in totals.items() if v)
+                                    or "No records")
 
         by_type = {s: sum(1 for a in items if a.source == s) for s in R.SOURCES}
         self.metrics["actions"].set(len(items), " · ".join(f"{v} {k}" for k, v in by_type.items() if v)
@@ -453,6 +478,7 @@ class DashboardPage(Page):
         exp = {
             R.SRC_EQ: sum(1 for r in eq if r.calc.status == R.ST_EXPIRED) if self._in_scope(R.SRC_EQ) else 0,
             R.SRC_CERPAC: sum(1 for r in cp if r.calc.status == R.CERPAC_EXPIRED) if in_cp else 0,
+            **{s: sum(1 for r in rows if r.calc.status in R.PERMIT_BAD) for s, rows in permits.items()},
         }
         self.metrics["expired"].set(sum(exp.values()), " · ".join(f"{v} {k}" for k, v in exp.items() if v)
                                     or "None expired")
@@ -461,11 +487,13 @@ class DashboardPage(Page):
         vacant = sum(1 for r in eq if r.calc.vacant)
         self.metrics["vacant"].set(vacant, f"of {plural(n, 'EQ position')}")
 
-        # On track: EQ positions that are On Track and CERPACs that are Valid, within the slicer's scope.
+        # On track, within the slicer's scope; departed TWP / visa holders are finished, so not counted.
+        active = [r for rows in permits.values() for r in rows if r.calc.status != R.PT_DEPARTED]
         good = ((sum(1 for r in eq if r.calc.status == R.ST_OK) if in_eq else 0)
-                + (sum(1 for r in cp if r.calc.status == R.CERPAC_VALID) if in_cp else 0))
-        total = (n if in_eq else 0) + (len(cp) if in_cp else 0)
-        noun = "EQ position" if not in_cp else "CERPAC" if not in_eq else "record"
+                + (sum(1 for r in cp if r.calc.status == R.CERPAC_VALID) if in_cp else 0)
+                + sum(1 for r in active if r.calc.status in R.PERMIT_GOOD and not r.calc.conflict))
+        total = totals[R.SRC_EQ] + totals[R.SRC_CERPAC] + len(active)
+        noun = {R.SRC_EQ: "EQ position", R.SRC_CERPAC: "CERPAC"}.get(self._type, "record")
         self.metrics["health"].set(f"{round(100 * good / total) if total else 0}%", f"{good} of {plural(total, noun)}")
 
     # --- charts --------------------------------------------------------------------
@@ -513,24 +541,31 @@ class DashboardPage(Page):
         return ay
 
     def _bar_chart(self) -> None:
-        t = self.tokens
         data = self.svc.expiries_by_month(24)
-        labels = [d[0] for d in data]
-        all_series = [
-            (R.SRC_EQ, "EQ expiry", [d[1] for d in data], t["chart1"]),
-            (R.SRC_CERPAC, "CERPAC expiry", [d[2] for d in data], t["purple"]),
-        ]
+        self._columns(self.bar_view, [d[0] for d in data],
+                      [(s, f"{s} expiry", [d[i] for d in data]) for i, s in enumerate(R.SOURCES, start=1)])
+
+    def _departure_chart(self) -> None:
+        data = self.svc.departures_by_week(16)
+        self._columns(self.dep_view, [d[0] for d in data],
+                      [(p.source, f"{p.short} departure", [d[i] for d in data])
+                       for i, p in enumerate(R.PERMIT_TYPES, start=1)], "Week of ")
+
+    def _columns(self, view: QChartView, labels: list[str], all_series: list[tuple[str, str, list[int]]],
+                 tip: str = "") -> None:
+        """Column chart with one series per register in scope: [(source, name, values)]."""
         series = QBarSeries()
         series.setBarWidth(0.75)
         peak = 1
-        for src, name, values, color in all_series:
+        for src, name, values in all_series:
             if not self._in_scope(src):
                 continue
+            color = self.tokens[SOURCE_TONE[src]]
             s = QBarSet(name)
             s.append(values)
             s.setColor(QColor(color))
             s.setBorderColor(QColor(color))
-            s.hovered.connect(lambda on, i, n=name, v=values: on and _show_tip(f"{labels[i]}\n{n}: {v[i]}"))
+            s.hovered.connect(lambda on, i, n=name, v=values: on and _show_tip(f"{tip}{labels[i]}\n{n}: {v[i]}"))
             series.append(s)
             peak = max([peak] + values)
         chart = QChart()
@@ -547,7 +582,7 @@ class DashboardPage(Page):
         chart.addAxis(ay, Qt.AlignLeft)
         series.attachAxis(ax)
         series.attachAxis(ay)
-        self._set_chart(self.bar_view, chart)
+        self._set_chart(view, chart)
 
     def _donut(self, view: QChartView, card: Visual, counts: list[tuple[str, int, str]], noun: str,
                on_click, legend_at=Qt.AlignRight) -> None:
@@ -576,7 +611,7 @@ class DashboardPage(Page):
 
     def _type_chart(self, items) -> None:
         t = self.tokens
-        colors = {R.SRC_EQ: t["chart1"], R.SRC_CERPAC: t["purple"]}  # same colours as the EQ / CERPAC pills
+        colors = {s: t[tone] for s, tone in SOURCE_TONE.items()}
         counts = [(s, sum(1 for a in items if a.source == s), colors[s]) for s in colors]
         self._donut(self.type_view, self.type_card, counts, "records need action",
                     lambda s: self.set_type("" if self._type == s else s))
@@ -591,11 +626,12 @@ class DashboardPage(Page):
         self._donut(self.pie_view, self.pie_card, counts, "EQ positions",
                     lambda s: self.navigate.emit("eq", {"status": s}))
 
-    def _cerpac_chart(self) -> None:
+    def _status_bars(self, view: QChartView, card: Visual, noun: str, statuses: list[str], values: list[str],
+                     page: str) -> None:
+        """Horizontal bars: how many records have each status; a bar opens them on `page`."""
         t = self.tokens
-        statuses = list(R.CERPAC_STATUSES)
-        counts = [sum(1 for r in self.svc.cerpac_rows if r.calc.status == s) for s in statuses]
-        self.cerpac_card.set_subtitle(f"{sum(counts)} CERPAC records · click a bar to drill through")
+        counts = [values.count(s) for s in statuses]
+        card.set_subtitle(f"{sum(counts)} {noun} · click a bar to drill through" if values else f"No {noun} yet")
         # One set per status (zero elsewhere) so every bar gets its own status colour.
         series = QHorizontalStackedBarSeries()
         series.setBarWidth(0.6)
@@ -607,7 +643,7 @@ class DashboardPage(Page):
             bs.setBorderColor(color)
             bs.setLabelColor(QColor(t["text"]))
             bs.hovered.connect(lambda on, _i, s=s, n=counts[i]: on and _show_tip(f"{s}: {n}"))
-            bs.clicked.connect(lambda _i, s=s: self.navigate.emit("cerpac", {"status": s}))
+            bs.clicked.connect(lambda _i, s=s: self.navigate.emit(page, {"status": s}))
             series.append(bs)
         series.setLabelsVisible(True)
         series.setLabelsFormat("@value")
@@ -625,7 +661,7 @@ class DashboardPage(Page):
         chart.addAxis(ax, Qt.AlignBottom)
         series.attachAxis(ay)
         series.attachAxis(ax)
-        self._set_chart(self.cerpac_view, chart)
+        self._set_chart(view, chart)
 
     def set_tokens(self, tokens):
         super().set_tokens(tokens)
@@ -649,12 +685,12 @@ def _days_text(v) -> str:
 
 def _action_columns(svc: TrackerService) -> list[Column]:
     return [
-        Column("Type", lambda a: a.source, "pill", "EQ or CERPAC", 100),
-        Column("Status", lambda a: a.status, "pill", width=150),
+        Column("Type", lambda a: a.source, "pill", "EQ, CERPAC, TWP or business visa", 125),
+        Column("Status", lambda a: a.status, "pill", width=190),
         Column("Position", lambda a: a.position, width=280),
         Column("Expat", lambda a: a.person, width=150),
-        Column("Expiry date", lambda a: a.expiry, "date", "EQ or CERPAC expiry date", 115, True),
-        Column("Expires in", lambda a: _days_left(svc, a.expiry), "int", width=105, fmt=_days_text),
+        Column("Due date", lambda a: a.expiry, "date", "Expiry date, or expected departure date", 115, True),
+        Column("Due in", lambda a: _days_left(svc, a.expiry), "int", width=105, fmt=_days_text),
         Column("Why it is flagged", lambda a: a.trigger, width=300),
         Column("Next step", lambda a: a.next_step, width=380),
     ]
@@ -664,11 +700,11 @@ def _event_columns(svc: TrackerService) -> list[Column]:
     return [
         Column("Date", lambda e: e.when, "date", "Date the milestone is reached", 115),
         Column("In (days)", lambda e: (e.when - svc.today).days, "int", width=105, fmt=_days_text),
-        Column("Type", lambda e: e.source, "pill", width=100),
+        Column("Type", lambda e: e.source, "pill", width=125),
         Column("Milestone", lambda e: e.kind, width=240),
         Column("Position", lambda e: e.position, width=260),
         Column("Expat", lambda e: e.person, width=140),
-        Column("Expiry date", lambda e: e.anchor, "date", "The EQ or CERPAC expiry this milestone leads to", 115),
+        Column("Expiry date", lambda e: e.anchor, "date", "The expiry (or expected departure) this milestone leads to", 115),
         Column("State", lambda e: e.state(svc.today), "pill",
                "Upcoming · Due now (trigger passed, expiry ahead) · Expired · Passed", 110),
         Column("Details", lambda e: e.detail, width=420),
@@ -1124,21 +1160,144 @@ class CerpacPage(TablePage):
             self.message.emit(f"Deleted {plural(len(sel), 'CERPAC')}.")
 
 
+def _permit_status_test(row: PermitRow, value) -> bool:
+    if value == R.PT_CONFLICT:
+        return row.calc.conflict
+    if value == R.PERMIT_GOOD and row.calc.conflict:  # not on track until the dates are confirmed
+        return False
+    return row.calc.status in (value if isinstance(value, tuple) else (value,))
+
+
+class PermitPage(TablePage):
+    """Register of one document type with a maximum stay (Temporary Work Permits or business visas)."""
+    ptype: R.PermitType
+    search_hint = "Search by expat name…"
+
+    def __init__(self, svc, tokens):
+        t = self.ptype
+        cols = [
+            Column("S/N", lambda r: r.rec.sn, "int", width=60),
+            Column("Name of expat", lambda r: r.rec.expat, width=230),
+            Column("Status", lambda r: r.calc.status, "pill",
+                   "Awaiting arrival → In country → Departure due → Overstay / Departed; without an arrival: "
+                   "Expiring unused → Expired unused", 150),
+            Column(t.approval_label, lambda r: r.rec.approval_date, "date", width=120),
+            Column("Expiry date", lambda r: r.rec.expiry, "date", width=120, red_if_past=True),
+            Column("Arrival date", lambda r: r.rec.arrival, "date", "A future date is a planned arrival", 120),
+            Column("Expected departure", lambda r: r.calc.departure, "date",
+                   f"Arrival date + {t.stay_days} days (maximum stay)", 150, True),
+            Column("Due in", lambda r: _days_left(svc, r.calc.due), "int",
+                   "Days to the expected departure, or to the expiry while no arrival is recorded", 105, fmt=_days_text),
+            Column("Notice date", lambda r: r.calc.notice, "date",
+                   f"{t.notice_days} days before the expected departure (or the expiry while unused)", 120, True),
+            Column("Date check", lambda r: R.PT_CONFLICT if r.calc.conflict else "OK" if r.calc.due else "", "pill",
+                   "Whether the document is still valid on the expected departure date", 200),
+            Column("Actual departure", lambda r: r.rec.departed, "date", "Recorded in the app; stops the reminders", 135),
+            Column("Notes", lambda r: r.rec.notes, width=240),
+        ]
+        super().__init__(svc, tokens, cols, [
+            Filter("status", "All statuses",
+                   R.PERMIT_STATUSES + [R.PT_CONFLICT, ("On track (in country / awaiting)", R.PERMIT_GOOD),
+                                        ("Expired or overstay", R.PERMIT_BAD)],
+                   _permit_status_test, "Show only records with this status"),
+            *date_filters(svc, lambda r: r.rec.expiry, "expiry date"),
+            Filter("departing", "Any departure date",
+                   [("Departure overdue", -1), ("Departing within 7 days", 7), ("Departing within 14 days", 14),
+                    ("Departing within 30 days", 30), ("Departing within 60 days", 60)],
+                   self._departing, "Expected departure: overdue, or within … (departed expats are left out)"),
+        ])
+
+    def _departing(self, row: PermitRow, days: int) -> bool:
+        if row.calc.departure is None or row.calc.status == R.PT_DEPARTED:
+            return False
+        left = (row.calc.departure - self.svc.today).days
+        return left < 0 if days < 0 else 0 <= left <= days
+
+    def _buttons(self, bar):
+        left = self._selection_button(QPushButton("Record departure…"))
+        left.setToolTip("Record the date the selected expats left the country; their reminders stop")
+        left.setCursor(Qt.PointingHandCursor)
+        left.clicked.connect(self.record_departure)
+        bar.addWidget(left)
+        super()._buttons(bar)
+
+    def rows(self) -> list[PermitRow]:
+        return self.svc.permit_rows[self.ptype.source]
+
+    def add(self):
+        cid = self.require_client(f"add a {self.ptype.name}")
+        if cid is not None:
+            self._open(Permit(None, self.svc.db.next_sn(self.ptype.table, cid), "", client_id=cid))
+
+    def edit(self):
+        sel = self._selected("click Edit")
+        if sel:
+            self._open(sel[0].rec)
+
+    def _open(self, rec: Permit):
+        db = self.svc.db
+        dlg = PermitDialog(self.ptype, rec, self.svc.today, self,
+                           sn_owner=lambda sn: db.sn_taken(self.ptype.table, sn, rec.client_id, rec.id))
+        if dlg.exec():
+            saved = dlg.result_record()
+            db.save_permit(self.ptype.source, saved)
+            self.data_changed.emit()
+            self.message.emit(f"{'Saved' if rec.id else 'Added'} {self.ptype.name} for {saved.expat}.")
+
+    def record_departure(self):
+        sel = self._selected("click Record departure")
+        if not sel:
+            return
+        dlg = DepartureDialog([r.rec for r in sel], self.svc.today, self)
+        if dlg.exec():
+            self.svc.db.set_departed(self.ptype.source, [r.rec.id for r in sel], dlg.value())
+            self.data_changed.emit()
+            self.message.emit(f"Departure recorded for {plural(len(sel), 'expat')}.")
+
+    def delete(self):
+        sel = self._selected("click Delete")
+        if sel and self._confirm_delete(sel, lambda r: r.rec.expat):
+            self._backup_before_delete()
+            self.svc.db.delete_permits(self.ptype.source, [r.rec.id for r in sel])
+            self.data_changed.emit()
+            self.message.emit(f"Deleted {plural(len(sel), self.noun)}.")
+
+
+class TWPPage(PermitPage):
+    ptype = R.TWP
+    title = "Temporary Work Permits (TWP)"
+    subtitle = (f"Expected departure = arrival + {R.TWP.stay_days} days · notice {R.TWP.notice_days} days before · "
+                "record the actual departure to close a stay")
+    empty_message = ("Import a workbook with a TWP sheet in Data & Settings → Import & backups, or click "
+                     "“+ Add TWP”.")
+    noun = "TWP"
+
+
+class BusinessVisaPage(PermitPage):
+    ptype = R.BUSINESS_VISA
+    title = "Business Visas"
+    subtitle = (f"Expected departure = arrival + {R.BUSINESS_VISA.stay_days} days · notice "
+                f"{R.BUSINESS_VISA.notice_days} days before · record the actual departure to close a stay")
+    empty_message = ("Import a workbook with a Business Visa sheet in Data & Settings → Import & backups, or click "
+                     "“+ Add business visa”.")
+    noun = "business visa"
+
+
 class AlertsPage(TablePage):
     title = "Milestones"
-    subtitle = ("Every EQ and CERPAC milestone with its date and what to do · mark items in progress or done to "
+    subtitle = ("Every EQ, CERPAC, TWP and business visa milestone with its date and what to do · mark items in progress or done to "
                 "stop reminders")
     open_record = Signal(str, object)  # page key, filters: double-click jumps to the record
     filter_specs = [
         ("state", "All states", "State",
          [("Due now + upcoming", (R.STATE_DUE, R.STATE_UPCOMING))] + R.EVENT_STATES),
-        ("type", "All types", "Type", [("EQ", R.SRC_EQ), ("CERPAC", R.SRC_CERPAC)]),
+        ("type", "All types", "Type", list(R.SOURCES)),
         ("milestone", "All milestones", "Milestone",
          [R.EV_EQ_NOTIFY, R.EV_HEADS_UP, R.EV_BLACKOUT, R.EV_EXPIRY, R.EV_CERPAC_NOTIFY, R.EV_CERPAC_FINAL_NOTIFY,
-          R.EV_CERPAC_EXPIRY]),
+          R.EV_CERPAC_EXPIRY, *R.PERMIT_KINDS]),
         ("action", "All actions", "Action", list(ACTION_STATUSES)),
     ]
-    empty_message = "Milestones appear here once you add EQ positions or CERPACs."
+    empty_message = "Milestones appear here once you add EQ positions, CERPACs, TWPs or business visas."
     search_hint = "Search by EQ position, expat or milestone…"
     noun = "milestone"
 
@@ -1170,14 +1329,12 @@ class AlertsPage(TablePage):
             bar.addWidget(b)
 
     def edit(self):
-        """Enter / double-click: open the EQ position or CERPAC this milestone belongs to."""
+        """Enter / double-click: open the record this milestone belongs to."""
         sel = self.table.selected_rows()
         if sel:
             e = sel[0]
-            if e.source == R.SRC_CERPAC:
-                self.open_record.emit("cerpac", {"search": e.person})
-            else:
-                self.open_record.emit("eq", {"search": e.position})
+            self.open_record.emit(R.PAGE_OF[e.source],
+                                  {"search": e.position if e.source == R.SRC_EQ else e.person})
 
     def delete(self):  # milestones are calculated, not stored
         pass
@@ -1472,10 +1629,11 @@ class DataPage(Page):
         if not client:
             return
         db = self.client_mgr.db
-        n = len(db.eq_positions(client.id))
+        n = (len(db.eq_positions(client.id)) + len(db.cerpacs(client.id))
+             + sum(len(db.permits(s, client.id)) for s in R.PERMITS))
         if QMessageBox.question(
                 self, "Archive client?",
-                f"Archive '{client.name}'?\n\nThe client, its {plural(n, 'EQ position')} and its team are hidden "
+                f"Archive '{client.name}'?\n\nThe client, its {plural(n, 'record')} and its team are hidden "
                 "everywhere and no reminders are sent for it. Nothing is deleted: you can bring it back at any time "
                 "with “Archived clients…”.") != QMessageBox.StandardButton.Yes:
             return
@@ -1583,6 +1741,13 @@ class DataPage(Page):
         R.EV_BLACKOUT: (R.SRC_EQ, "the blackout start (6 months before EQ expiry)"),
         R.EV_HEADS_UP: (R.SRC_EQ, "the heads-up date (8 months before EQ expiry)"),
     }
+    for _p in R.PERMIT_TYPES:
+        _RULE_TIMING.update({
+            _p.ev_departure_notify: (_p.source, f"Once, {_p.notice_days} days before expected departure"),
+            _p.ev_departure: (_p.source, f"the expected departure (arrival + {_p.stay_days} days)"),
+            _p.ev_expiry_notify: (_p.source, f"Once, {_p.notice_days} days before expiry, while unused"),
+            _p.ev_expiry: (_p.source, "the expiry date, while unused"),
+        })
 
     def _create_reminder_rules_tab(self, svc) -> QWidget:
         """Read-only summary of every reminder and escalation as currently configured on the Notifications page."""
@@ -1603,7 +1768,7 @@ class DataPage(Page):
         self.rules_summary = _muted("")
         card.body.addWidget(self.rules_summary)
         self.rules_model = RowTableModel([
-            Column("Type", lambda r: r[0], "pill", width=90),
+            Column("Type", lambda r: r[0], "pill", width=125),
             Column("Email", lambda r: r[1], width=250),
             Column("When it is sent", lambda r: r[2], width=330),
             Column("Sent to", lambda r: r[3], width=130),
@@ -1613,7 +1778,7 @@ class DataPage(Page):
         self.rules_table = DataTable(self.rules_model, self.tokens, "Reminder rules")
         self.rules_table.setSortingEnabled(False)
         self.rules_table.proxy.sort(-1)  # keep the rules in their logical order
-        self.rules_table.setMinimumHeight(560)
+        self.rules_table.setMinimumHeight(880)
         card.body.addWidget(self.rules_table)
         card.body.addWidget(_muted(
             "Every client uses the same rules; each client's emails go to that client's own team. Marking an item "
@@ -1659,8 +1824,8 @@ class DataPage(Page):
         imp = Card()
         imp.body.addWidget(_title("Import Excel tracker"))
         imp.body.addWidget(_muted(
-            "Loads the 'EQ & CERPAC Tracker' sheet from a workbook into the client selected in "
-            "the sidebar. If that client already has data, you see what will change first, then choose to update "
+            "Loads the 'EQ & CERPAC Tracker', 'TWP' and 'Business Visa' sheets from a workbook into the client "
+            "selected in the sidebar. If that client already has data, you see what will change first, then choose to update "
             "and add, or to replace. A backup is saved first, so you can always go back."))
         btns = QHBoxLayout()
         btns.setSpacing(8)
@@ -1676,7 +1841,7 @@ class DataPage(Page):
         exp = Card()
         exp.body.addWidget(_title("Export to Excel"))
         exp.body.addWidget(_muted(
-            "Writes the selected client's records to both sheets in the original column layout, with live Excel "
+            "Writes the selected client's records to the EQ & CERPAC, CERPAC, TWP and Business Visa sheets in the original column layout, with live Excel "
             "formulas so the file keeps recalculating in Excel."))
         b2 = QPushButton("Export workbook…")
         b2.setCursor(Qt.PointingHandCursor)
@@ -1864,7 +2029,7 @@ class DataPage(Page):
         self._refresh_backup_status()
         self._refresh_notifications()
         rows = [
-            ("EQ expiry", "Most recent FMI approval + 2 years"),
+            ("EQ expiry", "Most recent FMI approval + 2 years (one day less for positions marked “expires the day before”)"),
             ("EQ notification", "7 months before EQ expiry (email notice)"),
             ("EQ blackout", "Closes 6 months before EQ expiry: no new expat or CERPAC renewal on the EQ"),
             ("Heads-up", "8 months before EQ expiry (2 months before blackout)"),
@@ -1873,6 +2038,12 @@ class DataPage(Page):
             ("Renewal", "Renewable if EQ expiry is before the lifespan end; otherwise Final term (active, "
                         "cannot be renewed once expired). Expired records show Expired – renewable or "
                         "Expired – non-renewable"),
+            *((f"{p.short} departure", f"Arrival date + {p.stay_days} days (maximum stay); email notice {p.notice_days} "
+               f"days before. While no arrival is recorded, the notice is {p.notice_days} days before the expiry")
+              for p in R.PERMIT_TYPES),
+            ("Overstay", "TWP or business visa: the expected departure has passed and no actual departure is recorded"),
+            ("Expires before departure", "TWP or business visa: the document expires before the expected departure; "
+                                         "confirm the permitted stay"),
             ("Shelf life", "Whole months to the lifespan end (renewable) or to EQ expiry (final term)"),
         ]
         self.rules_text.setText("<table cellspacing='0' cellpadding='3'>" + "".join(
@@ -1905,14 +2076,17 @@ class DataPage(Page):
 
         db = self.svc.db
         source = Path(path).name
-        plan = plan_import(db.eq_positions(cid), rep.positions, db.cerpacs(cid), rep.cerpacs)
+        plan = plan_import(db.eq_positions(cid), rep.positions, db.cerpacs(cid), rep.cerpacs,
+                           {s: db.permits(s, cid) for s in rep.permits}, rep.permits)
+        found = [plural(len(rep.positions), "EQ position"), plural(len(rep.cerpacs), "CERPAC"),
+                 *(plural(len(recs), R.PERMITS[s].short) for s, recs in rep.permits.items())]
+        found_text = ", ".join(found[:-1]) + " and " + found[-1]
         has_data = db.has_records(cid)
         remove_missing = False
         if not has_data:
             box = QMessageBox(
                 QMessageBox.Question, "Import workbook?",
-                f"Import {plural(len(rep.positions), 'EQ position')} and {plural(len(rep.cerpacs), 'CERPAC')} "
-                f"from the '{rep.sheet}' sheet of {source} into {client}?\n\nEach expat on the sheet becomes a "
+                f"Import {found_text} from {source} into {client}?\n\nEach expat on the sheet becomes a "
                 "CERPAC record linked to the EQ position they hold; rows marked Vacant become vacant positions."
                 + (f"\n\n{plural(len(rep.warnings), 'row')} need{'s' if len(rep.warnings) == 1 else ''} "
                    "attention (missing or unusual dates). They are imported as they are; click 'Show Details' to "
@@ -1929,13 +2103,15 @@ class DataPage(Page):
                                         f"Every record in {source} already matches {client}. Nothing was changed.")
                 return
             lines = [f"Importing into {client}.",
-                     f"{source} contains {plural(len(rep.positions), 'EQ position')} and "
-                     f"{plural(len(rep.cerpacs), 'CERPAC')}.", "",
+                     f"{source} contains {found_text}.", "",
                      f"EQ positions: {plan.count(NEW)} new, {plan.count(UPDATED)} updated, "
                      f"{plan.count(UNCHANGED)} unchanged, {plan.count(NOT_IN_FILE)} in the app but not in this file.",
                      f"CERPACs: {plan.count(NEW, CERPAC)} new, {plan.count(UPDATED, CERPAC)} updated, "
                      f"{plan.count(UNCHANGED, CERPAC)} unchanged, {plan.count(NOT_IN_FILE, CERPAC)} in the app but "
                      "not in this file.",
+                     *(f"{R.PERMITS[s].plural}: {plan.count(NEW, s)} new, {plan.count(UPDATED, s)} updated, "
+                       f"{plan.count(UNCHANGED, s)} unchanged, {plan.count(NOT_IN_FILE, s)} in the app but not in this "
+                       "file." for s in plan.permits),
                      "", "Update and add: apply changes and add new records. Records that are only in the app "
                          "are kept, and notes added in the app are kept."]
             if plan.not_in_file:
@@ -1955,7 +2131,7 @@ class DataPage(Page):
                 return
             remove_missing = clicked is replace_btn
             if remove_missing and QMessageBox.warning(
-                    self, "Remove records?", f"{plural(plan.not_in_file, 'record')} (EQ positions and CERPACs) that "
+                    self, "Remove records?", f"{plural(plan.not_in_file, 'record')} that "
                     f"{'is' if plan.not_in_file == 1 else 'are'} not in {source} will be removed from the app. "
                     "Continue?", QMessageBox.Yes | QMessageBox.Cancel,
                     QMessageBox.Cancel) != QMessageBox.Yes:
@@ -1975,7 +2151,8 @@ class DataPage(Page):
             return (f"{c[NEW]} added, {c[UPDATED]} updated, {c[UNCHANGED]} unchanged"
                     + (f", {c['Removed']} removed" if remove_missing else "")
                     + (f", {c['Kept']} kept that are not in the file" if c["Kept"] else ""))
-        summary = f"EQ positions: {part(counts)}. CERPACs: {part(counts['CERPACs'])}."
+        summary = " ".join([f"EQ positions: {part(counts)}.", f"CERPACs: {part(counts['CERPACs'])}.",
+                            *(f"{R.PERMITS[s].plural}: {part(counts[s])}." for s in plan.permits)])
         self.message.emit(f"Imported {source}: {summary}")
         done = QMessageBox(QMessageBox.Information, "Import complete",
                            f"Imported {source} into {client}: {summary}\n\nEvery change is listed in Activity History."
@@ -2025,13 +2202,14 @@ class DataPage(Page):
             return
         client = self.svc.client_name(cid)
         safe = "".join(ch for ch in client if ch not in '\\/:*?"<>|').strip()
-        name = f"Expatriate Quota & CERPAC Tracker - {safe} {self.svc.today:%Y-%m-%d}.xlsx"
+        name = f"Expatriate Quota, CERPAC, TWP & Visa Tracker - {safe} {self.svc.today:%Y-%m-%d}.xlsx"
         path, _ = QFileDialog.getSaveFileName(self, f"Export {client} to Excel", name, "Excel workbook (*.xlsx)")
         if not path:
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            export_workbook(path, self.svc.db.eq_positions(cid), self.svc.db.cerpacs(cid), self.svc.lifespan_years)
+            export_workbook(path, self.svc.db.eq_positions(cid), self.svc.db.cerpacs(cid), self.svc.lifespan_years,
+                            {s: self.svc.db.permits(s, cid) for s in R.PERMITS})
         except PermissionError:
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Export failed", "The file is open in another program (probably Excel). "
@@ -2054,7 +2232,7 @@ class DataPage(Page):
 # --- Activity History -------------------------------------------------------
 
 _ITEM_LABELS = {ITEM_EQ: "EQ position", ITEM_CERPAC: "CERPAC", ITEM_MILESTONE: "Milestone", ITEM_CLIENT: "Client",
-                ITEM_MEMBER: "Team member"}
+                ITEM_MEMBER: "Team member", **{ITEM_PERMIT[p.source]: p.short for p in R.PERMIT_TYPES}}
 
 
 class ActivityHistoryPage(Page):
@@ -2082,6 +2260,7 @@ class ActivityHistoryPage(Page):
         self.kind = QComboBox()
         self.kind.setAccessibleName("Filter activity by type")
         for label, value in (("All changes", ""), ("EQ positions", ITEM_EQ), ("CERPACs", ITEM_CERPAC),
+                             *((p.plural, ITEM_PERMIT[p.source]) for p in R.PERMIT_TYPES),
                              ("Milestone status", ITEM_MILESTONE),
                              ("Clients & teams", f"{ITEM_CLIENT},{ITEM_MEMBER}")):
             self.kind.addItem(label, value)

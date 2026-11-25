@@ -1,3 +1,3 @@
-"""Immigration Tracker: Expatriate Quota (EQ) and CERPAC tracking for multiple clients."""
+"""Immigration Tracker: Expatriate Quota (EQ), CERPAC, TWP and business visa tracking for multiple clients."""
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"

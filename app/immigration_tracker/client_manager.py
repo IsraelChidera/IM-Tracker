@@ -92,7 +92,9 @@ class ClientManager:
         action_items = (svc or self.svc).action_items()
         tiles = []
         for source, key, name, hint in ((R.SRC_EQ, "eq", "EQ positions", "FMI approval + 2 years"),
-                                        (R.SRC_CERPAC, "cerpac", "CERPAC", "4-month and 1-month notices")):
+                                        (R.SRC_CERPAC, "cerpac", "CERPAC", "4-month and 1-month notices"),
+                                        *((p.source, p.page, p.plural, f"Arrival + {p.stay_days} days")
+                                          for p in R.PERMIT_TYPES)):
             actions = [a for a in action_items if a.source == source]
             tiles.append(Tile(
                 key=key, group="actions", title=name, tone="warning" if actions else "default",

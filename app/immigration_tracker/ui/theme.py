@@ -16,7 +16,8 @@ LIGHT = {
     "green": "#12B76A", "green_bg": "#ECFDF3", "amber": "#F79009", "amber_bg": "#FFFAEB",
     "orange": "#EF6820", "orange_bg": "#FEF6EE", "red": "#D92D20", "red_bg": "#FEF3F2",
     "grey": "#667085", "grey_bg": "#F2F4F7", "blue": "#2E90FA", "blue_bg": "#EFF8FF",
-    "purple": "#7A5AF8", "purple_bg": "#F4F3FF",
+    "purple": "#7A5AF8", "purple_bg": "#F4F3FF", "teal": "#0E9384", "teal_bg": "#F0FDF9",
+    "pink": "#C11574", "pink_bg": "#FDF2FA",
     "canvas": "#EAECF0", "header": "#0F1E36",
     "chart1": "#118DFF", "chart2": "#12239E", "chart3": "#E66C37", "chart4": "#6B007B",
 }
@@ -29,7 +30,8 @@ DARK = {
     "green": "#32D583", "green_bg": "#0F2A1E", "amber": "#FDB022", "amber_bg": "#2E230B",
     "orange": "#F38744", "orange_bg": "#2E1A0E", "red": "#F97066", "red_bg": "#33140F",
     "grey": "#98A2B3", "grey_bg": "#1D2639", "blue": "#53B1FD", "blue_bg": "#0F2238",
-    "purple": "#9B8AFB", "purple_bg": "#1E1A3A",
+    "purple": "#9B8AFB", "purple_bg": "#1E1A3A", "teal": "#2ED3B7", "teal_bg": "#0B2B2A",
+    "pink": "#F670C7", "pink_bg": "#35122A",
     "canvas": "#070C16", "header": "#121A2B",
     "chart1": "#3AA0FF", "chart2": "#7C8CFF", "chart3": "#FF8A5C", "chart4": "#C86DD7",
 }
@@ -45,7 +47,9 @@ STATUS_TONE = {
     R.LC_EXPIRED_FINAL: "red", R.STATE_EXPIRED: "red",
     R.LC_FINAL_TERM: "purple",
     R.VACANT: "grey", R.NOT_SET: "grey", R.STATE_PASSED: "grey", "Paused": "grey",
-    R.SRC_EQ: "blue", R.SRC_CERPAC: "purple",
+    R.SRC_EQ: "blue", R.SRC_CERPAC: "purple", R.SRC_TWP: "teal", R.SRC_BV: "pink",
+    R.PT_IN_COUNTRY: "green", R.PT_AWAITING: "blue", R.PT_DUE: "amber", R.PT_EXPIRING: "orange",
+    R.PT_CONFLICT: "orange", R.PT_OVERSTAY: "red", R.PT_EXPIRED: "red", R.PT_DEPARTED: "grey",
     "Owner": "blue", "Manager": "amber", "Partner": "purple",
     "Not started": "grey", "In progress": "blue", "Done": "green",
     # Activity History actions
@@ -53,7 +57,7 @@ STATUS_TONE = {
     "Edited": "blue", "Updated by import": "blue", "Status changed": "purple", "Restored from backup": "purple",
     "Deleted": "red", "Removed": "red", "Removed by import": "red", "Archived": "grey",
     # Reminder rules
-    "On": "green", "Off": "grey", "All": "blue",
+    "On": "green", "OK": "green", "Off": "grey", "All": "blue",
 }
 
 
