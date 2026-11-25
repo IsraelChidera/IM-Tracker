@@ -206,6 +206,7 @@ PT_DEPARTED = "Departed"
 PERMIT_STATUSES = [PT_AWAITING, PT_EXPIRING, PT_EXPIRED, PT_IN_COUNTRY, PT_DUE, PT_OVERSTAY, PT_DEPARTED, NOT_SET]
 PERMIT_GOOD = (PT_AWAITING, PT_IN_COUNTRY)      # counted as on track
 PERMIT_BAD = (PT_EXPIRED, PT_OVERSTAY)          # counted as expired
+PERMIT_PRESENT = (PT_IN_COUNTRY, PT_DUE, PT_OVERSTAY)  # arrived, no departure recorded
 PT_CONFLICT = "Expires before departure"        # a date check shown next to the status
 
 

@@ -234,7 +234,7 @@ class DashboardPage(Page):
         view_all = QPushButton("View all milestones")
         view_all.setObjectName("Ghost")
         view_all.setCursor(Qt.PointingHandCursor)
-        view_all.clicked.connect(lambda: self.navigate.emit("alerts", {}))
+        view_all.clicked.connect(self._open_milestones)
         self.ms_card.header.addWidget(view_all)
         self.ms_model = RowTableModel([_client_column(svc)] + _event_columns(svc), tokens, lambda: svc.today)
         self.ms_table = DataTable(self.ms_model, tokens, "Upcoming milestones")
@@ -375,12 +375,20 @@ class DashboardPage(Page):
         item = self.actions_table.source.row_at(self.actions_table.proxy.mapToSource(index).row())
         self.navigate.emit(item.page, {"search": item.search})
 
+    def _open_milestones(self) -> None:
+        """The Milestones page, limited to the register chosen in the Type slicer."""
+        self.navigate.emit("alerts", {"type": self._type, "state": (R.STATE_DUE, R.STATE_UPCOMING)}
+                           if self._type else {})
+
     def _open_metric(self, key: str) -> None:
         if key == "actions":
             self.scroll.ensureWidgetVisible(self.actions_card)
             return
         if key == "due":
-            self.navigate.emit("alerts", {})
+            self._open_milestones()
+            return
+        if key == "vacant" and self._type in R.PERMITS:
+            self.navigate.emit(R.PAGE_OF[self._type], {"status": R.PERMIT_PRESENT})
             return
         source = R.SRC_EQ if key == "vacant" else self._type or R.SRC_EQ
         bad, good = {R.SRC_EQ: (R.ST_EXPIRED, R.ST_OK), R.SRC_CERPAC: (R.CERPAC_EXPIRED, R.CERPAC_VALID)}.get(
@@ -397,9 +405,11 @@ class DashboardPage(Page):
         n_clients = len(svc.db.clients())
         scope = (svc.client_name(svc.client_id) if svc.client_id
                  else (f"All clients ({n_clients})" if n_clients else "No clients yet"))
-        self.report_sub.setText(f"{scope} · data as of {svc.today:%d %b %Y} · "
-                                f"{plural(len(svc.eq_rows), 'EQ position')} · {plural(len(svc.cerpac_rows), 'CERPAC')} · "
-                                + " · ".join(plural(len(svc.permit_rows[p.source]), p.short) for p in R.PERMIT_TYPES))
+        counts = {R.SRC_EQ: plural(len(svc.eq_rows), "EQ position"), R.SRC_CERPAC: plural(len(svc.cerpac_rows), "CERPAC"),
+                  **{p.source: plural(len(svc.permit_rows[p.source]), p.short) for p in R.PERMIT_TYPES}}
+        if self._type in R.PERMITS:  # TWPs and business visas have nothing to do with the other registers
+            counts = {self._type: counts[self._type]}
+        self.report_sub.setText(f"{scope} · data as of {svc.today:%d %b %Y} · " + " · ".join(counts.values()))
 
         # First run (or a client with no records yet): guide the user instead of showing an empty report.
         empty = not svc.has_records
@@ -429,6 +439,7 @@ class DashboardPage(Page):
         self.actions_table.proxy.set_column_filter(1, self._type)
         self.actions_table.sortByColumn(5, Qt.AscendingOrder)
         self.actions_table.setColumnHidden(0, svc.client_id is not None)
+        self.actions_table.setColumnHidden(3, self._type in R.PERMITS)  # no EQ position
         self.actions_badge.setText(str(len(items)))
         self.actions_badge.setVisible(bool(items))
         self.actions_table.setVisible(bool(items))
@@ -441,12 +452,13 @@ class DashboardPage(Page):
         self.ms_table.proxy.set_column_filter(3, self._type)
         self.ms_table.sortByColumn(1, Qt.AscendingOrder)
         self.ms_table.setColumnHidden(0, svc.client_id is not None)
+        self.ms_table.setColumnHidden(5, self._type in R.PERMITS)
         self.ms_table.setVisible(bool(events))
         self.ms_empty.setVisible(not events)
 
         self._update_metrics(items, events)
         self._bar_chart()
-        self._type_chart(all_items)
+        self._type_chart(items if self._type in R.PERMITS else all_items)
         self.pie_card.setVisible(self._in_scope(R.SRC_EQ))
         self.cerpac_card.setVisible(self._in_scope(R.SRC_CERPAC))
         for source, card in self.permit_cards.items():
@@ -484,8 +496,16 @@ class DashboardPage(Page):
                                     or "None expired")
 
         self.metrics["due"].set(len(events), f"Next {self._window()} days")
-        vacant = sum(1 for r in eq if r.calc.vacant)
-        self.metrics["vacant"].set(vacant, f"of {plural(n, 'EQ position')}")
+        ptype, card = R.PERMITS.get(self._type), self.metrics["vacant"]
+        card.label.setText("In country" if ptype else "Vacant")
+        card.setAccessibleName(card.label.text())
+        card.setToolTip((f"{ptype.short} holders who have arrived and have no departure recorded" if ptype
+                         else "EQ positions without an expat") + ". Click to drill through.")
+        if ptype:
+            rows = self.svc.permit_rows[self._type]
+            card.set(sum(1 for r in rows if r.calc.status in R.PERMIT_PRESENT), f"of {plural(len(rows), ptype.short)}")
+        else:
+            card.set(sum(1 for r in eq if r.calc.vacant), f"of {plural(n, 'EQ position')}")
 
         # On track, within the slicer's scope; departed TWP / visa holders are finished, so not counted.
         active = [r for rows in permits.values() for r in rows if r.calc.status != R.PT_DEPARTED]
@@ -546,6 +566,8 @@ class DashboardPage(Page):
                       [(s, f"{s} expiry", [d[i] for d in data]) for i, s in enumerate(R.SOURCES, start=1)])
 
     def _departure_chart(self) -> None:
+        self.dep_card.set_subtitle("Next 16 weeks · " + ", ".join(
+            f"{p.short} arrival + {p.stay_days} days" for p in R.PERMIT_TYPES if self._in_scope(p.source)))
         data = self.svc.departures_by_week(16)
         self._columns(self.dep_view, [d[0] for d in data],
                       [(p.source, f"{p.short} departure", [d[i] for d in data])
@@ -611,6 +633,16 @@ class DashboardPage(Page):
 
     def _type_chart(self, items) -> None:
         t = self.tokens
+        ptype = R.PERMITS.get(self._type)
+        self.type_card.title.setText(f"{ptype.short} action required" if ptype else "Action required by type")
+        if ptype:  # only this register, by status
+            statuses = [s for s in R.PERMIT_STATUSES + [R.PT_CONFLICT] if any(a.status == s for a in items)]
+            self._donut(self.type_view, self.type_card,
+                        [(s, sum(1 for a in items if a.status == s), t[STATUS_TONE[s]]) for s in statuses],
+                        "records need action", lambda s: self.navigate.emit(ptype.page, {"status": s}))
+            if not items:
+                self.type_card.set_subtitle("Nothing needs action")
+            return
         colors = {s: t[tone] for s, tone in SOURCE_TONE.items()}
         counts = [(s, sum(1 for a in items if a.source == s), colors[s]) for s in colors]
         self._donut(self.type_view, self.type_card, counts, "records need action",
@@ -1197,7 +1229,8 @@ class PermitPage(TablePage):
         ]
         super().__init__(svc, tokens, cols, [
             Filter("status", "All statuses",
-                   R.PERMIT_STATUSES + [R.PT_CONFLICT, ("On track (in country / awaiting)", R.PERMIT_GOOD),
+                   R.PERMIT_STATUSES + [R.PT_CONFLICT, ("Present in the country", R.PERMIT_PRESENT),
+                                        ("On track (in country / awaiting)", R.PERMIT_GOOD),
                                         ("Expired or overstay", R.PERMIT_BAD)],
                    _permit_status_test, "Show only records with this status"),
             *date_filters(svc, lambda r: r.rec.expiry, "expiry date"),
