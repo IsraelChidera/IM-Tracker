@@ -143,6 +143,7 @@ QComboBox#ClientSwitch::down-arrow {{ image: url("{_arrow('#B7C3D7')}"); width: 
 
 #Card {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 12px; }}
 #CardTitle {{ font-size: 14px; font-weight: 600; }}
+#SharedNote {{ background: {t['primary_soft']}; border: 1px solid {t['border']}; border-radius: 10px; }}
 #SectionTitle {{ font-size: 16px; font-weight: 600; }}
 #GroupTitle {{ font-size: 13px; font-weight: 700; color: {t['text']}; }}
 #GroupHint {{ color: {t['text_muted']}; font-size: 12px; }}

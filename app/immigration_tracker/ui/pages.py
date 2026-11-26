@@ -1,6 +1,8 @@
 """Application pages: Dashboard, EQ Positions, CERPAC, TWP, Business Visa, Milestones, Activity History, Data & Settings."""
 from __future__ import annotations
 
+import html
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -11,7 +13,7 @@ from PySide6.QtCharts import (QBarCategoryAxis, QBarSeries, QBarSet, QChart, QCh
                               QHorizontalStackedBarSeries, QLegend, QPieSeries, QValueAxis)
 from PySide6.QtCore import QMargins, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
                                QStackedLayout, QTabWidget, QToolTip, QVBoxLayout, QWidget)
 
@@ -76,6 +78,32 @@ class Page(QWidget):
                                     f"You are viewing all clients. To {action}, choose the client in the "
                                     "Client dropdown at the top of the sidebar.")
         return self.svc.client_id
+
+    def shared_block(self, client_ids) -> bool:
+        """True (after explaining) when any of these clients is kept in a shared Excel tracker: its records are
+        changed in Excel, never in the app, so everyone keeps seeing the same data."""
+        from .. import shared as S
+        linked = [(cid, path) for cid in dict.fromkeys(client_ids) if (path := S.shared_path(self.svc.db, cid))]
+        if not linked:
+            return False
+        cid, path = linked[0]
+        box = QMessageBox(
+            QMessageBox.Information, "Change this in the shared tracker",
+            f"{self.svc.client_name(cid)} uses a shared Excel tracker, so everyone works from the same data:\n\n"
+            f"{path}\n\nMake the change in Excel: add, edit or delete the row, or set its Action status "
+            "(Not started, In progress or Done). The app picks up the change within a minute of OneDrive syncing it.",
+            parent=self)
+        open_btn = box.addButton("Open shared tracker", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            open_shared(path)
+        return True
+
+
+def open_shared(path) -> None:
+    """Open the shared workbook in Excel (it co-authors with everyone else who has it open)."""
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
 def _client_of(row) -> int | None:
@@ -852,6 +880,22 @@ class TablePage(Page):
         bar.addStretch()
         lay.addLayout(bar)
 
+        # Shared tracker: the records are edited in Excel; this note says so and opens the workbook.
+        self.shared_note = QFrame()
+        self.shared_note.setObjectName("SharedNote")
+        note = QHBoxLayout(self.shared_note)
+        note.setContentsMargins(12, 8, 12, 8)
+        self.shared_text = QLabel()
+        self.shared_text.setObjectName("Muted")
+        self.shared_text.setWordWrap(True)
+        note.addWidget(self.shared_text, 1)
+        self.shared_btn = QPushButton("Open shared tracker")
+        self.shared_btn.setCursor(Qt.PointingHandCursor)
+        self.shared_btn.clicked.connect(self._open_shared)
+        note.addWidget(self.shared_btn)
+        self.shared_note.setVisible(False)
+        lay.addWidget(self.shared_note)
+
         card = Card(padding=0)
         self.model = RowTableModel(columns, tokens, lambda: svc.today)
         self.table = DataTable(self.model, tokens, self.title)
@@ -962,6 +1006,27 @@ class TablePage(Page):
         self.stack.setCurrentIndex(0 if rows else 1)
         self._update_count()
         self._update_buttons()
+        self._refresh_shared_note()
+
+    def _refresh_shared_note(self) -> None:
+        from .. import shared as S
+        path = S.shared_path(self.svc.db, self.svc.client_id)
+        self.shared_note.setVisible(path is not None)
+        if path is None:
+            return
+        st = S.status(self.svc.db, self.svc.client_id)
+        when = _since(st.synced)
+        self.shared_text.setText(
+            "Shared tracker: everyone edits this client's records in Excel, and the app updates automatically. "
+            "To add, change or delete a record, or set its Action status, open the shared tracker."
+            + (f"  Last updated {when}." if when else "")
+            + (f"  ⚠ {st.error}" if st.error else "") + (f"  ⚠ {st.held}" if st.held else ""))
+
+    def _open_shared(self) -> None:
+        from .. import shared as S
+        path = S.shared_path(self.svc.db, self.svc.client_id)
+        if path is not None:
+            open_shared(path)
 
     def _update_count(self) -> None:
         if not hasattr(self, "table"):
@@ -1008,6 +1073,24 @@ class TablePage(Page):
 
 
 FILLED = "Filled"
+
+
+def _html(text: str) -> str:
+    return html.escape(text or "")
+
+
+def _since(iso: str) -> str:
+    """'just now', '5 min ago', or the date and time."""
+    try:
+        t = datetime.fromisoformat(iso)
+    except ValueError:
+        return ""
+    mins = int((datetime.now() - t).total_seconds() // 60)
+    if mins < 1:
+        return "just now"
+    if mins < 60:
+        return f"{mins} min ago"
+    return f"{t:%d %b %Y, %H:%M}"
 
 
 def _eq_status_test(row: EQRow, value: str) -> bool:
@@ -1077,13 +1160,13 @@ class EQPage(TablePage):
 
     def add(self):
         cid = self.require_client("add an EQ position")
-        if cid is None:
+        if cid is None or self.shared_block([cid]):
             return
         self._open(EQPosition(None, self.svc.db.next_sn("eq_positions", cid), "", None, None, client_id=cid))
 
     def edit(self):
         sel = self._selected("click Edit")
-        if sel:
+        if sel and not self.shared_block([_client_of(sel[0])]):
             self._open(sel[0].rec)
 
     def _open(self, rec: EQPosition):
@@ -1099,7 +1182,7 @@ class EQPage(TablePage):
 
     def update_fmi(self):
         sel = self._selected("click Update FMI approval")
-        if not sel:
+        if not sel or self.shared_block(_client_of(r) for r in sel):
             return
         dlg = FmiUpdateDialog([r.rec for r in sel], self.svc.today, self.svc.lifespan_years, self)
         if dlg.exec():
@@ -1109,7 +1192,7 @@ class EQPage(TablePage):
 
     def delete(self):
         sel = self._selected("click Delete")
-        if sel and self._confirm_delete(sel, lambda r: f"{r.rec.title} ({r.expat or R.VACANT})",
+        if sel and not self.shared_block(_client_of(r) for r in sel) and self._confirm_delete(sel, lambda r: f"{r.rec.title} ({r.expat or R.VACANT})",
                                         "CERPACs on these positions are kept and show “No EQ position”."):
             self._backup_before_delete()
             self.svc.db.delete_eq([r.rec.id for r in sel])
@@ -1157,13 +1240,13 @@ class CerpacPage(TablePage):
 
     def add(self):
         cid = self.require_client("add a CERPAC")
-        if cid is None:
+        if cid is None or self.shared_block([cid]):
             return
         self._open(Cerpac(None, self.svc.db.next_sn("cerpacs", cid), "", client_id=cid))
 
     def edit(self):
         sel = self._selected("click Edit")
-        if sel:
+        if sel and not self.shared_block([_client_of(sel[0])]):
             self._open(sel[0].rec)
 
     def _open(self, rec: Cerpac):
@@ -1184,7 +1267,7 @@ class CerpacPage(TablePage):
 
     def delete(self):
         sel = self._selected("click Delete")
-        if sel and self._confirm_delete(sel, lambda r: f"{r.rec.expat or '(name not set)'} ({r.position})",
+        if sel and not self.shared_block(_client_of(r) for r in sel) and self._confirm_delete(sel, lambda r: f"{r.rec.expat or '(name not set)'} ({r.position})",
                                         "Their EQ positions are kept and become vacant."):
             self._backup_before_delete()
             self.svc.db.delete_cerpac([r.rec.id for r in sel])
@@ -1259,12 +1342,12 @@ class PermitPage(TablePage):
 
     def add(self):
         cid = self.require_client(f"add a {self.ptype.name}")
-        if cid is not None:
+        if cid is not None and not self.shared_block([cid]):
             self._open(Permit(None, self.svc.db.next_sn(self.ptype.table, cid), "", client_id=cid))
 
     def edit(self):
         sel = self._selected("click Edit")
-        if sel:
+        if sel and not self.shared_block([_client_of(sel[0])]):
             self._open(sel[0].rec)
 
     def _open(self, rec: Permit):
@@ -1279,7 +1362,7 @@ class PermitPage(TablePage):
 
     def record_departure(self):
         sel = self._selected("click Record departure")
-        if not sel:
+        if not sel or self.shared_block(_client_of(r) for r in sel):
             return
         dlg = DepartureDialog([r.rec for r in sel], self.svc.today, self)
         if dlg.exec():
@@ -1289,7 +1372,7 @@ class PermitPage(TablePage):
 
     def delete(self):
         sel = self._selected("click Delete")
-        if sel and self._confirm_delete(sel, lambda r: r.rec.expat):
+        if sel and not self.shared_block(_client_of(r) for r in sel) and self._confirm_delete(sel, lambda r: r.rec.expat):
             self._backup_before_delete()
             self.svc.db.delete_permits(self.ptype.source, [r.rec.id for r in sel])
             self.data_changed.emit()
@@ -1374,7 +1457,7 @@ class AlertsPage(TablePage):
 
     def _set_status(self, status: str) -> None:
         sel = self._selected("choose an action")
-        if not sel:
+        if not sel or self.shared_block(e.client_id for e in sel):
             return
         done = set()
         for e in sel:
@@ -1884,6 +1967,7 @@ class DataPage(Page):
         row.addWidget(imp, 1)
         row.addWidget(exp, 1)
         lay.addLayout(row)
+        lay.addWidget(self._create_shared_card())
 
         bak = Card()
         bak.body.addWidget(_title("Backups"))
@@ -1909,6 +1993,256 @@ class DataPage(Page):
         lay.addWidget(bak)
         lay.addStretch()
         return tab
+
+    # --- shared tracker ------------------------------------------------------------------------------
+
+    sync_requested = Signal(bool)  # ask the main window to read the shared trackers now (True: even if unchanged)
+
+    def _create_shared_card(self) -> Card:
+        card = Card()
+        card.body.addWidget(_title("Shared tracker (OneDrive)"))
+        card.body.addWidget(_muted(
+            "Keep a client's records in one Excel workbook in a shared OneDrive folder, so everyone with access works "
+            "from the same data. People edit the workbook in Excel (several at once is fine), and every laptop's app "
+            "updates itself from it. Who can edit and who can only view is set by sharing the OneDrive folder. "
+            "See the Client Guide, section 'Shared tracker'."))
+        self.shared_state = QLabel()
+        self.shared_state.setWordWrap(True)
+        self.shared_state.setTextFormat(Qt.RichText)
+        self.shared_state.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        card.body.addWidget(self.shared_state)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.shared_buttons: dict[str, QPushButton] = {}
+        for key, text, tip, slot in (
+                ("create", "Create shared tracker…", "Save this client's records as a new shared workbook in your "
+                 "OneDrive folder, then share the folder with your team", self.create_shared),
+                ("link", "Use a shared tracker…", "Connect this client to a shared workbook someone already created "
+                 "(in a OneDrive folder synced to this laptop)", self.link_shared),
+                ("open", "Open in Excel", "Open the shared workbook in Excel", self._open_shared_file),
+                ("sync", "Update now", "Read the shared workbook again now", lambda: self.sync_requested.emit(True)),
+                ("apply", "Apply removal", "The workbook has far fewer records than the app: remove them from the "
+                 "app too", self._apply_removal),
+                ("sender", "Send reminders from this laptop", "Make this laptop the one that emails this client's "
+                 "reminders and escalations (only one laptop sends, so nobody gets duplicates)", self._claim_sender),
+                ("warnings", "Rows to check…", "Rows in the workbook with missing or unusual values",
+                 self._show_shared_warnings),
+                ("unlink", "Stop sharing", "Disconnect this client from the shared workbook (the workbook is not "
+                 "deleted; the app keeps the last synced data)", self.unlink_shared)):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            if key == "create":
+                b.setObjectName("Primary")
+            if key == "unlink":
+                b.setObjectName("Ghost")
+            self.shared_buttons[key] = b
+            row.addWidget(b)
+        row.addStretch()
+        card.body.addLayout(row)
+        return card
+
+    def _refresh_shared(self) -> None:
+        from .. import shared as S
+        cid = self.svc.client_id
+        b = self.shared_buttons
+        if cid is None:
+            self.shared_state.setText("Choose a client in the sidebar to set up or check its shared tracker.")
+            for key, btn in b.items():
+                btn.setVisible(key in ("create", "link"))
+                btn.setEnabled(False)
+            return
+        st = S.status(self.svc.db, cid)
+        linked = st.path is not None
+        for key, btn in b.items():
+            btn.setEnabled(True)
+            btn.setVisible(key in ("create", "link") if not linked else key not in ("create", "link"))
+        if not linked:
+            self.shared_state.setText(f"<b>{_html(self.svc.client_name(cid))}</b> is not shared: its records are "
+                                      "kept on this laptop only.")
+            return
+        me = S.computer_name()
+        sender = ("<b>this laptop</b>" if st.sender.upper() == me.upper() else
+                  f"<b>{_html(st.sender)}</b> (another laptop)" if st.sender else
+                  "<b>no laptop yet</b>: click 'Send reminders from this laptop' on the laptop that should send them")
+        lines = [f"<b>{_html(self.svc.client_name(cid))}</b> uses the shared tracker:<br>{_html(str(st.path))}",
+                 f"Last updated: {_since(st.synced) or 'not yet'}",
+                 f"Reminder emails are sent by {sender}."]
+        if st.sender.upper() == me.upper() and self.svc.db.get_setting("notify_enabled") != "1":
+            lines.append("⚠ Automatic emails are off on this laptop: turn them on in Notifications.")
+        if st.error:
+            lines.append(f"⚠ {_html(st.error)}")
+        if st.held:
+            lines.append(f"⚠ {_html(st.held)}")
+        if st.warnings:
+            lines.append(f"{plural(len(st.warnings), 'row')} in the workbook need attention (click 'Rows to check').")
+        self.shared_state.setText("<br>".join(lines))
+        b["apply"].setVisible(bool(st.held))
+        b["warnings"].setVisible(bool(st.warnings))
+        b["sender"].setVisible(st.sender.upper() != me.upper())
+
+    def create_shared(self) -> None:
+        from .. import shared as S
+        cid = self.require_client("create a shared tracker")
+        if cid is None:
+            return
+        client = self.svc.client_name(cid)
+        safe = "".join(ch for ch in client if ch not in '\\/:*?"<>|').strip()
+        start = os.environ.get("OneDriveCommercial") or os.environ.get("OneDrive") or ""
+        name = str(Path(start) / f"Immigration Tracker - {safe}.xlsx") if start else f"Immigration Tracker - {safe}.xlsx"
+        QMessageBox.information(
+            self, "Create shared tracker",
+            "Save the workbook in its own folder inside your organisation's OneDrive (for example a new folder "
+            f"'Immigration Tracker - {safe}'). You then share that folder with your team: 'Can edit' for people "
+            "who update records, 'Can view' for everyone else.\n\nThis laptop becomes the one that sends the "
+            "reminder emails; you can change that later.")
+        path, _ = QFileDialog.getSaveFileName(self, f"Create shared tracker for {client}", name,
+                                              "Excel workbook (*.xlsx)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.svc.db.backup("before-shared")
+            S.create(self.svc.db, cid, path, self.svc._today, self.svc.lifespan_years)
+            S.sync_client(self.svc.db, cid, force=True, today=self.svc._today)
+        except PermissionError:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Not created", "The file is open in another program (probably Excel). "
+                                 "Close it, or choose another name, and try again.")
+            return
+        except OSError as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Not created", f"The workbook could not be saved.\n\nDetails: {exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.data_changed.emit()
+        in_onedrive = "onedrive" in path.lower()
+        QMessageBox.information(
+            self, "Shared tracker created",
+            f"{client}'s records are now kept in:\n{path}\n\nNext steps:\n"
+            "1. In File Explorer, right-click the folder that holds the workbook → Share. Give 'Can edit' to the "
+            "people who update records and 'Can view' to everyone else.\n"
+            "2. Each person opens the shared folder in OneDrive on the web and clicks 'Add shortcut to My files', so "
+            "it syncs to their laptop.\n"
+            "3. In their app: add the client, then Data & Settings → Import & backups → Use a shared tracker…\n\n"
+            "From now on, records are changed in Excel. Click 'Open in Excel' to start."
+            + ("" if in_onedrive else "\n\n⚠ This folder doesn't look like a OneDrive folder. Others can only "
+               "use the workbook once it is in a shared OneDrive folder."))
+
+    def link_shared(self) -> None:
+        from .. import shared as S
+        cid = self.require_client("use a shared tracker")
+        if cid is None:
+            return
+        client = self.svc.client_name(cid)
+        start = os.environ.get("OneDriveCommercial") or os.environ.get("OneDrive") or ""
+        path, _ = QFileDialog.getOpenFileName(self, f"Shared tracker for {client}", start,
+                                              "Excel workbook (*.xlsx *.xlsm)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            rep = S.read(Path(path))
+        except ImportFailed as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Not connected", str(exc))
+            return
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Not connected", f"The workbook could not be read.\n\nDetails: {exc}")
+            return
+        QApplication.restoreOverrideCursor()
+        found = [plural(len(rep.positions), "EQ position"), plural(len(rep.cerpacs), "CERPAC"),
+                 *(plural(len(recs), R.PERMITS[s].short) for s, recs in rep.permits.items())]
+        has_data = self.svc.db.has_records(cid)
+        if QMessageBox.question(
+                self, "Use this shared tracker?",
+                f"The workbook has {', '.join(found)}.\n\nFrom now on {client}'s records come from this workbook "
+                "and are changed in Excel."
+                + (f" The records {client} has in the app now are replaced by the workbook's (a backup is saved "
+                   "first)." if has_data else "")
+                + "\n\nReminder emails stay with the laptop that already sends them; this laptop only sends them "
+                "if you click 'Send reminders from this laptop'.",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.svc.db.backup("before-shared")
+            S.link(self.svc.db, cid, path)
+            res = S.sync_client(self.svc.db, cid, force=True, confirm_removal=True, today=self.svc._today)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.data_changed.emit()
+        if res.error:
+            QMessageBox.warning(self, "Connected, but not read yet", res.error)
+        else:
+            self.message.emit(f"{client} now uses the shared tracker {Path(path).name}.")
+
+    def unlink_shared(self) -> None:
+        from .. import shared as S
+        cid = self.svc.client_id
+        if cid is None or QMessageBox.question(
+                self, "Stop sharing?",
+                f"{self.svc.client_name(cid)} will no longer follow the shared workbook. The app keeps the records "
+                "as they were last synced and you can edit them in the app again. The workbook itself is not "
+                "changed or deleted, and other people's apps are not affected.",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        S.unlink(self.svc.db, cid)
+        self.data_changed.emit()
+        self.message.emit("Stopped using the shared tracker.")
+
+    def _open_shared_file(self) -> None:
+        from .. import shared as S
+        path = S.shared_path(self.svc.db, self.svc.client_id)
+        if path is not None:
+            open_shared(path)
+
+    def _apply_removal(self) -> None:
+        from .. import shared as S
+        cid = self.svc.client_id
+        st = S.status(self.svc.db, cid)
+        if not st.held or QMessageBox.warning(
+                self, "Remove records?", f"{st.held}\n\nRemove them from the app now? A backup is saved first.",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        S.sync_client(self.svc.db, cid, confirm_removal=True, today=self.svc._today)
+        self.data_changed.emit()
+
+    def _claim_sender(self) -> None:
+        from .. import shared as S
+        path = S.shared_path(self.svc.db, self.svc.client_id)
+        if path is None:
+            return
+        current = S.sender_of(path)
+        if QMessageBox.question(
+                self, "Send reminders from this laptop?",
+                "This laptop will send this client's reminder and escalation emails"
+                + (f" instead of {current}" if current else "") + ". Only one laptop sends them, so nobody gets "
+                "the same email twice.\n\nThis laptop needs the client's team, the email settings and 'Send "
+                "notification emails automatically' set up in Notifications.",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        try:
+            S.claim_sender(path)
+        except OSError as exc:
+            QMessageBox.critical(self, "Not changed", f"The sender file next to the workbook could not be written."
+                                 f"\n\nDetails: {exc}")
+            return
+        self.svc.db.log_activity("Reminder sender changed", detail=f"{S.computer_name()} sends the reminders for "
+                                 f"{self.svc.client_name(self.svc.client_id)}", client_id=self.svc.client_id)
+        self._refresh_shared()
+        self.message.emit("This laptop now sends this client's reminders.")
+
+    def _show_shared_warnings(self) -> None:
+        from .. import shared as S
+        st = S.status(self.svc.db, self.svc.client_id)
+        box = QMessageBox(QMessageBox.Information, "Rows to check in the shared tracker",
+                          f"{plural(len(st.warnings), 'row')} in the workbook have missing or unusual values. They are "
+                          "used as they are; fix them in Excel. Click 'Show Details' to see them.", parent=self)
+        box.setDetailedText("\n".join(st.warnings))
+        box.exec()
 
     def _refresh_backup_status(self) -> None:
         backups = self.svc.db.backups()
@@ -2060,6 +2394,7 @@ class DataPage(Page):
             self.lifespan_spin.blockSignals(False)
         self._refresh_reminder_rules()
         self._refresh_backup_status()
+        self._refresh_shared()
         self._refresh_notifications()
         rows = [
             ("EQ expiry", "Most recent FMI approval + 2 years (one day less for positions marked “expires the day before”)"),
@@ -2086,7 +2421,7 @@ class DataPage(Page):
 
     def import_excel(self) -> None:
         cid = self.require_client("import a workbook")
-        if cid is None:
+        if cid is None or self.shared_block([cid]):
             return
         client = self.svc.client_name(cid)
         path, _ = QFileDialog.getOpenFileName(self, f"Import Excel tracker into {client}", "",

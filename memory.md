@@ -166,6 +166,26 @@ Non-renewable distinction (lifecycle column "Renewal"):
 - Export writes (FMI+2y)-1 instead of the template's DAY(D-1), and compares the anniversary for Renewable.
 - Tests: 97 passing.
 
+### 2026-11-26 — v1.6.0: shared tracker (OneDrive workbook as the central database)
+- Constraints from the user: free only; SharePoint needs an IT request so it is out; everyone has organisation
+  OneDrive + Excel. Decision: one Excel workbook per client in a shared OneDrive folder is the source of truth.
+  Editing happens in Excel (co-authoring merges concurrent edits); OneDrive folder sharing = editors/viewers.
+- `shared.py`: per-client link in settings (`shared_file:<cid>` etc.); `sync_client` mirrors the workbook into the
+  local DB (reimport `plan_import(mirror=True)`: blank cells clear values) when its mtime/size changed; checked every
+  30 s in the UI (background thread), and before every reminder run (UI and `--send-alerts`).
+- The app NEVER writes the shared workbook (writing while others co-author would create OneDrive conflict copies).
+  Record pages are read-only for shared clients (`Page.shared_block`).
+- Action status columns in the workbook drive `matter_status`. `shared_actions` table (DB v11) remembers which
+  matters a status was applied to, so a stale "Done" isn't carried to a renewed expiry (new matters stay Not started).
+- Reminders: only the laptop named in `<workbook stem> - reminder sender.txt` sends a shared client's emails
+  (`may_send` in `run_alerts`). Creator becomes sender.
+- Safety: a sync removing ≥5 records and more than half is held ("Apply removal"); backup before removals.
+- Workbook layout (export `shared=True`): extra CERPAC NOTES / EQ ACTION STATUS / CERPAC ACTION STATUS columns,
+  'Other CERPACs' sheet (unlinked or second expat; EQ POSITION title links it) instead of the CERPAC read sheet,
+  200 spare formula rows, dropdown + date validation, header rows locked (no password).
+- Checked in real Excel (COM): opens without repair, 0 error cells; re-sync after Excel save = no changes.
+- Tests: 104 passing (`tests/test_shared.py`).
+
 ## Gotchas
 - `EQPosition` no longer has expat/cerpac_expiry: its 6th positional field is now `notes`. Use keywords.
 - `run_in_background` threads must have NO Qt parent: deleting a parent while its QThread runs aborts the app.

@@ -744,6 +744,11 @@ def run_alerts(db: Database, svc: TrackerService, require_enabled: bool = True) 
     # Stamp with the app's date so escalation waiting time is counted on the same calendar as 'today'.
     now = datetime.combine(full.today, datetime.now().time()).isoformat(timespec="seconds")
     alerts_all, esc_all = pending_alerts(db, full), pending_escalations(db, full)
+    # Shared tracker: only the client's reminder-sender laptop emails it, so nobody gets the same email twice.
+    from .shared import may_send  # imported here: shared imports this module
+    allowed = {cid: may_send(db, cid) for cid in {x.event.client_id for x in [*alerts_all, *esc_all]}}
+    alerts_all = [a for a in alerts_all if allowed[a.event.client_id]]
+    esc_all = [x for x in esc_all if allowed[x.event.client_id]]
     note = escalation_note(escalation_days(db)) if db.get_setting("escalate_enabled") == "1" else ""
     recipients: set[str] = set()
     for cid in sorted({a.event.client_id for a in alerts_all} | {x.event.client_id for x in esc_all},

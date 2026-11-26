@@ -6,7 +6,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import __version__
+from .. import __version__, shared
 from ..db import Database
 from ..notifications import run_alerts
 from ..services import TrackerService
@@ -26,6 +26,7 @@ NAV = [
 ]
 ALL_CLIENTS = -1  # client dropdown value for the combined view
 ALERT_CHECK_MS = 60 * 60_000
+SYNC_CHECK_MS = 30_000
 
 
 class MainWindow(QMainWindow):
@@ -87,6 +88,15 @@ class MainWindow(QMainWindow):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(60_000)
+
+        # Shared trackers: read each client's shared Excel workbook when it changes (checked every 30 seconds;
+        # a check is a quick look at the file's date and size, the workbook is only read when it has changed).
+        self._sync_running = False
+        self.pages["data"].sync_requested.connect(self.sync_shared)
+        QTimer.singleShot(1_500, self.sync_shared)
+        self._sync_timer = QTimer(self)
+        self._sync_timer.timeout.connect(self.sync_shared)
+        self._sync_timer.start(SYNC_CHECK_MS)
 
         # Reminder emails: shortly after launch, then hourly while the app is open (in the background).
         self._alerts_running = False
@@ -199,6 +209,41 @@ class MainWindow(QMainWindow):
 
     # --- data refresh ----------------------------------------------------------------
 
+    def sync_shared(self, force: bool = False) -> None:
+        """Mirror changed shared workbooks into the app in the background, then redraw."""
+        if self._sync_running or not shared.shared_clients(self.svc.db):
+            return
+        self._sync_running = True
+        path, today = self.svc.db.path, self.svc._today
+
+        def job():
+            db = Database(path)
+            try:
+                return shared.sync_all(db, force=force, today=today)
+            finally:
+                db.close()
+
+        def done(results, error):
+            self._sync_running = False
+            if error is not None:
+                self.show_message(f"Shared tracker update failed: {error}")
+                return
+            changed = [cid for cid, r in results if r.changed]
+            if changed or force or any(r.error or r.held for _, r in results):
+                self.reload()
+            for cid, r in results:
+                name = self.svc.client_name(cid)
+                if r.summary:
+                    self.show_message(f"{name}: updated from the shared tracker ({r.summary}).")
+                elif r.held:
+                    self.show_message(f"{name}: shared tracker update on hold. See Data & Settings → Import & backups.")
+                elif force and r.error:
+                    self.show_message(f"{name}: {r.error}")
+            if force and not any(r.error or r.held or r.summary for _, r in results):
+                self.show_message("Shared tracker is up to date.")
+
+        run_in_background(self, job, done)
+
     def _check_alerts(self) -> None:
         """Send due reminders without blocking the window (Outlook/SMTP can take several seconds)."""
         if self._alerts_running or self.svc.db.get_setting("notify_enabled") != "1":
@@ -209,6 +254,7 @@ class MainWindow(QMainWindow):
         def job():
             db = Database(path)
             try:
+                shared.sync_all(db, today=today)  # send from the latest version of any shared workbook
                 return run_alerts(db, TrackerService(db, today))
             finally:
                 db.close()
@@ -329,6 +375,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._alert_timer.stop()
+        self._sync_timer.stop()
         self._timer.stop()
         if not wait_for_background_jobs(0):
             self.show_message("Finishing an email that is being sent…")

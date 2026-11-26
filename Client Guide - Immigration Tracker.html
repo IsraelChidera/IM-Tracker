@@ -56,11 +56,11 @@ hr { display:none; }
 </style>
 </head>
 <body>
-<header id="top"><h1>Immigration Tracker — Client Guide</h1><p>Last updated 25 November 2026</p></header>
+<header id="top"><h1>Immigration Tracker — Client Guide</h1><p>Last updated 26 November 2026</p></header>
 <div class="layout">
-<nav aria-label="Contents"><b>Contents</b><a href="#1-what-you-receive">1. What you receive</a><a href="#2-install">2. Install</a><a href="#3-first-time-setup">3. First-time setup</a><a href="#4-everyday-use">4. Everyday use</a><a href="#5-email-notifications-recipients-and-escalation">5. Email notifications, recipients and escalation</a><a href="#6-importing-again-backups-and-recovery">6. Importing again, backups and recovery</a><a href="#7-where-data-is-stored">7. Where data is stored</a><a href="#8-troubleshooting">8. Troubleshooting</a></nav>
+<nav aria-label="Contents"><b>Contents</b><a href="#1-what-you-receive">1. What you receive</a><a href="#2-install">2. Install</a><a href="#3-first-time-setup">3. First-time setup</a><a href="#4-everyday-use">4. Everyday use</a><a href="#5-email-notifications-recipients-and-escalation">5. Email notifications, recipients and escalation</a><a href="#6-importing-again-backups-and-recovery">6. Importing again, backups and recovery</a><a href="#7-shared-tracker-one-central-workbook-for-the-whole-team-onedrive">7. Shared tracker: one central workbook for the whole team (OneDrive)</a><a href="#8-where-data-is-stored">8. Where data is stored</a><a href="#9-troubleshooting">9. Troubleshooting</a></nav>
 <main>
-<p>Immigration Tracker replaces the <em>Expatriate Quota &amp; CERPAC Tracker</em> Excel workbook with a desktop app. It tracks two things for each of your clients, each in its own list: <strong>EQ (Expatriate Quota) positions</strong> and <strong>CERPACs</strong> (one per expat, linked to the EQ position the expat holds). It calculates every expiry, blackout and renewal date automatically, shows them on a dashboard, and emails reminders before things expire.</p>
+<p>Immigration Tracker replaces the <em>Expatriate Quota &amp; CERPAC Tracker</em> Excel workbook with a desktop app. It tracks four registers for each of your clients: <strong>EQ (Expatriate Quota) positions</strong>, <strong>CERPACs</strong> (one per expat, linked to the EQ position the expat holds), <strong>TWPs</strong> (Temporary Work Permits) and <strong>business visas</strong>. A client's records can be kept on one laptop, or in a <strong>shared tracker</strong> on OneDrive that the whole team uses (section 7). It calculates every expiry, blackout and renewal date automatically, shows them on a dashboard, and emails reminders before things expire.</p>
 <hr />
 <h2 id="1-what-you-receive">1. What you receive</h2>
 <p>A zip file containing:</p>
@@ -229,7 +229,44 @@ hr { display:none; }
 <h2 id="5-email-notifications-recipients-and-escalation">5. Email notifications, recipients and escalation</h2>
 <h3 id="what-gets-sent">What gets sent</h3>
 <p><strong>Notices</strong> are sent <strong>once</strong>, when the notice date is reached: <strong>EQ notification 7 months</strong> before EQ expiry, <strong>CERPAC notifications 4 months and 1 month</strong> before CERPAC expiry, and <strong>TWP (30 days) and business visa (14 days)</strong> notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional <strong>countdown reminders</strong> (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.</p>
+<p><strong>When the first notice goes out (always to the Owner first):</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Register</th>
+<th>First notice</th>
+<th>Counted from</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>EQ</strong></td>
+<td>7 months before</td>
+<td>EQ expiry</td>
+</tr>
+<tr>
+<td><strong>CERPAC</strong></td>
+<td>4 months before, and again 1 month before</td>
+<td>CERPAC expiry</td>
+</tr>
+<tr>
+<td><strong>TWP</strong></td>
+<td>30 days before</td>
+<td>Expected departure (arrival + 90 days); expiry if no arrival is recorded yet</td>
+</tr>
+<tr>
+<td><strong>Business visa</strong></td>
+<td>14 days before</td>
+<td>Expected departure (arrival + 30 days); expiry if no arrival is recorded yet</td>
+</tr>
+</tbody>
+</table></div>
+<p>If a TWP or business visa expires before the expected departure, the app warns about both dates.</p>
 <p>If nobody acts on an item, the app <strong>follows up and escalates</strong> automatically, as described below.</p>
+<p><strong>In short:</strong> the notice always goes to the <strong>Owner</strong>, who informs the expat (or whoever is involved) and marks the item <strong>In progress</strong> or <strong>Done</strong> in the app. If the Owner doesn't, the <strong>Manager</strong> is emailed, so they can follow up with the Owner. If the item is still untouched, the <strong>Partner</strong> gets an escalation.</p>
+<blockquote>
+<p><strong>Example (TWP):</strong> an expat arrives on 1 March, so the expected departure is 30 May. On <strong>30 April</strong> the Owner gets the notice. If the item is still <em>Not started</em>: the Owner gets a second reminder on <strong>3 May</strong>, the Manager is emailed on <strong>7 May</strong> and the Partner on <strong>14 May</strong>. Countdown reminders follow on 23, 27 and 29 May until the item is marked <em>Done</em>.</p>
+</blockquote>
 <h3 id="who-receives-what-roles">Who receives what: roles</h3>
 <p>Each client's reminders go to <strong>that client's own team</strong>. Every team member has a role:</p>
 <div class="table-wrap"><table>
@@ -304,6 +341,9 @@ hr { display:none; }
 </ul>
 <p><strong>Change the timing:</strong> on <strong>Notifications → Reminder schedule → Escalation</strong>, set the days for <strong>Owners again after</strong>, <strong>Manager after</strong> and <strong>Partner after</strong>, then click <strong>Save settings</strong>. Set a step to <strong>Off</strong> to skip it. Untick <strong>Escalate items still 'Not started'…</strong> to turn escalation off completely. Each step must come after the previous one.</p>
 <h3 id="stop-the-reminders-mark-items-on-the-milestones-page">Stop the reminders: mark items on the Milestones page</h3>
+<blockquote>
+<p><strong>Shared tracker clients</strong> (section 7): set the <strong>Action status</strong> column in the shared Excel workbook instead. The Milestones page then shows it, and the buttons below are switched off.</p>
+</blockquote>
 <p>Escalation only happens when nobody records that work has started. When you pick up an item:</p>
 <ol>
 <li>Open <strong>Milestones</strong> and find the item. Use the <strong>All actions</strong> filter to show only <em>Not started</em> items.</li>
@@ -381,7 +421,153 @@ hr { display:none; }
 <p>A backup of all clients is saved <strong>automatically</strong>: once a day when the app opens, and before every import, delete and restore. You can also click <strong>Back up now</strong> (<strong>Data &amp; Settings → Import &amp; backups</strong>). The latest 20 are kept.</p>
 <p>To undo a change: <strong>Data &amp; Settings → Import &amp; backups → Restore previous data…</strong> and pick the backup by date and time. The current data is backed up first, so you can switch back.</p>
 <p><strong>Archiving a client</strong> hides it, its records and its reminders, but deletes nothing. Bring it back with <strong>Data &amp; Settings → Clients → Archived clients…</strong>.</p>
-<h2 id="7-where-data-is-stored">7. Where data is stored</h2>
+<h2 id="7-shared-tracker-one-central-workbook-for-the-whole-team-onedrive">7. Shared tracker: one central workbook for the whole team (OneDrive)</h2>
+<p>Without a shared tracker, each laptop keeps its own copy of the data. With one, <strong>a single Excel workbook in a shared OneDrive folder is the central database</strong> for a client. Everyone works from the same records and sees the same dates and statuses, and one set of reminder emails goes out. It is free and uses only your organisation's OneDrive and Excel.</p>
+<h3 id="how-it-works">How it works</h3>
+<p><code>Shared OneDrive folder (your organisation)
+              └── Immigration Tracker - &lt;Client&gt;.xlsx    ← the single source of truth
+                       ▲                                   │ OneDrive syncs it to every laptop
+   Editors ────────────┘ edit in Excel                     ▼
+   (several at once is fine)               Immigration Tracker app on each laptop
+                                           reads the workbook: dashboard, milestones, charts
+                                           + ONE laptop sends the reminder emails</code></p>
+<ul>
+<li><strong>The workbook is the database.</strong> Records are added, changed and removed <strong>in Excel</strong>, desktop or browser. The app never writes to the workbook.</li>
+<li><strong>The app updates itself.</strong> Every app checks the workbook every 30 seconds and picks up changes once OneDrive has synced them, usually within a minute. The record pages show <em>Last updated …</em>. <strong>Update now</strong> (Data &amp; Settings → Import &amp; backups) reads it straight away.</li>
+<li><strong>The app is read-only for a shared client.</strong> Add, Edit, Delete, Update FMI approval, Record departure and Mark in progress / done show <em>Change this in the shared tracker</em>, with a button that opens the workbook.</li>
+<li><strong>Several people can edit at the same time.</strong> Excel's co-authoring (AutoSave) merges everyone's changes and shows who is editing where. If two people change the <em>same cell</em> at the same moment, the last change wins.</li>
+<li><strong>Nothing is lost.</strong> OneDrive keeps every version of the workbook (<strong>Version history</strong>), the app keeps its daily backups, and every change the app picks up is listed in <strong>Activity History</strong> as <em>Updated by import (shared tracker)</em>.</li>
+</ul>
+<h3 id="who-can-edit-and-who-can-only-view">Who can edit and who can only view</h3>
+<p>This is set by sharing the <strong>OneDrive folder</strong>, not in the app:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Access</th>
+<th>Give it to</th>
+<th>They can</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Can edit</strong></td>
+<td>People who update records (usually the Owners)</td>
+<td>Edit the workbook in Excel and use the app</td>
+</tr>
+<tr>
+<td><strong>Can view</strong></td>
+<td>Managers, Partners, anyone who only needs to look</td>
+<td>Open the workbook read-only and use the app (dashboard, filters, charts, exports)</td>
+</tr>
+</tbody>
+</table></div>
+<p>To change access later: in OneDrive, right-click the folder → <strong>Manage access</strong>.</p>
+<h3 id="set-it-up-once-by-one-person">Set it up (once, by one person)</h3>
+<ol>
+<li>In the app, choose the client in the sidebar and check its records are up to date.</li>
+<li>In File Explorer, create a folder in your <strong>organisation's OneDrive</strong>, for example <code>OneDrive - &lt;Company&gt;\Immigration Tracker - &lt;Client&gt;</code>.</li>
+<li><strong>Data &amp; Settings → Import &amp; backups → Shared tracker → Create shared tracker…</strong> and save the workbook in that folder. The app writes the client's records into it and connects the client to it.</li>
+<li>Share the <strong>folder</strong>: right-click it → <strong>Share</strong>, then give <strong>Can edit</strong> or <strong>Can view</strong> as in the table above.</li>
+<li>This laptop becomes the one that <strong>sends the reminder emails</strong> for the client (see <em>Who sends the reminders</em> below). Make sure its <strong>Notifications</strong> settings, including the client's team, are complete.</li>
+</ol>
+<h3 id="join-it-everyone-else">Join it (everyone else)</h3>
+<ol>
+<li>Open the shared folder from the sharing email, or in OneDrive on the web under <strong>Shared</strong>, and click <strong>Add shortcut to My files</strong>. The folder now syncs to your laptop.</li>
+<li>In File Explorer, right-click the folder → <strong>Always keep on this device</strong>, so the app can always read the latest version.</li>
+<li>In the app: add the client if you don't have it yet (<strong>Data &amp; Settings → Clients → + New client</strong>), choose it in the sidebar, then <strong>Data &amp; Settings → Import &amp; backups → Use a shared tracker…</strong> and pick the workbook in that folder.</li>
+<li>The app shows what the workbook contains and asks you to confirm. From then on, the client's records come from the workbook. Any records you had for that client in the app are replaced, after a backup.</li>
+</ol>
+<h3 id="everyday-use">Everyday use</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>To…</th>
+<th>Do this in the workbook</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Add a record</td>
+<td>Type it in the next blank row of the right sheet. The blank rows already have the formulas, so dates calculate as you type.</td>
+</tr>
+<tr>
+<td>Change a record</td>
+<td>Change the cell. Dates must be real dates, e.g. <code>15/03/2027</code>; Excel rejects anything else.</td>
+</tr>
+<tr>
+<td>Remove a record</td>
+<td>Delete the row, or clear its name / title.</td>
+</tr>
+<tr>
+<td>Record that an expat left (TWP / business visa)</td>
+<td>Type the date in <strong>Actual departure</strong>.</td>
+</tr>
+<tr>
+<td>Show you are handling an item</td>
+<td>Set <strong>Action status</strong> to <em>In progress</em> (stops escalation), or <em>Done</em> when finished (stops all emails for it).</td>
+</tr>
+<tr>
+<td>Add an expat without an EQ position, or a second expat on a position</td>
+<td>Use the <strong>Other CERPACs</strong> sheet. Type the EQ position title exactly as on the EQ &amp; CERPAC sheet to link it, or leave it blank.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The workbook has these sheets:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Sheet</th>
+<th>Contents</th>
+<th>Action status columns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>EQ &amp; CERPAC Tracker</strong></td>
+<td>One row per EQ position and the expat holding it, with <strong>NOTES</strong> (EQ) and <strong>CERPAC NOTES</strong></td>
+<td><strong>EQ ACTION STATUS</strong> and <strong>CERPAC ACTION STATUS</strong></td>
+</tr>
+<tr>
+<td><strong>Other CERPACs</strong></td>
+<td>CERPACs not on the EQ &amp; CERPAC sheet</td>
+<td><strong>CERPAC ACTION STATUS</strong></td>
+</tr>
+<tr>
+<td><strong>TWP</strong></td>
+<td>Temporary Work Permits</td>
+<td><strong>ACTION STATUS</strong></td>
+</tr>
+<tr>
+<td><strong>Business Visa</strong></td>
+<td>Business visas</td>
+<td><strong>ACTION STATUS</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Action status in the shared tracker</strong> works exactly like <em>Mark in progress / Mark done</em> (section 5). The Owner gets the notice, informs the expat, then sets the status in Excel. If it stays blank or <em>Not started</em>, the Manager and then the Partner are emailed as usual.</p>
+<blockquote>
+<p><strong>After a renewal, reset the status.</strong> When you type a new expiry, FMI approval or arrival date, set the row's Action status back to <em>Not started</em>, then update it as you work on the new expiry. If a row still says <em>Done</em> from the old expiry, the app does <strong>not</strong> apply it to the new one, so reminders for the new date are never silenced by mistake. The app lists such rows under <strong>Rows to check</strong>.</p>
+</blockquote>
+<p><strong>The header rows are protected</strong>, so columns can't be renamed, moved or deleted by accident; the app needs them as they are. Everything below the headers can be edited, sorted and filtered. There is no password: someone who really needs to change the layout can use <strong>Review → Unprotect Sheet</strong>, but the column headers must stay the same.</p>
+<h3 id="who-sends-the-reminders">Who sends the reminders</h3>
+<p>For a shared client, <strong>only one laptop sends the reminder and escalation emails</strong>, so nobody gets the same email twice. That laptop is named in a small file next to the workbook (<code>… - reminder sender.txt</code>; don't edit or delete it). <strong>Data &amp; Settings → Import &amp; backups → Shared tracker</strong> shows which laptop it is.</p>
+<ul>
+<li>The person who creates the shared tracker becomes the sender.</li>
+<li>To move it, for example to a laptop that is on every day, click <strong>Send reminders from this laptop</strong> on the new laptop.</li>
+<li>The sending laptop needs the client's team (Owners, Managers, Partners), the email delivery settings and <strong>Send notification emails automatically</strong> set up in <strong>Notifications</strong>. Other laptops don't send anything for that client.</li>
+<li>Before every reminder check, the sender reads the latest workbook, so emails follow what the team has entered.</li>
+</ul>
+<h3 id="safety-checks">Safety checks</h3>
+<ul>
+<li><strong>Big deletions are held.</strong> If the workbook suddenly has fewer than half of the client's records (for example rows deleted by mistake), the app keeps its current data and shows a warning. Either restore the workbook in OneDrive (<strong>right-click → Version history</strong>), or click <strong>Apply removal</strong> if it was intended.</li>
+<li><strong>Missing or locked workbook.</strong> If the workbook can't be read (OneDrive not running, folder moved, file being synced), the app keeps showing the last data it read and says so on the record pages. It tries again automatically.</li>
+<li><strong>Rows to check.</strong> Missing or unusual values in the workbook are listed under <strong>Data &amp; Settings → Import &amp; backups → Rows to check…</strong>. They are used as they are; fix them in Excel.</li>
+<li><strong>Stop sharing</strong> disconnects a client on this laptop only. The app keeps the last data it read, and the workbook and other people's apps are not affected.</li>
+</ul>
+<blockquote>
+<p>Don't rename or move the workbook or its folder after people have joined; everyone's app looks for it at its synced location. If you must, each person repeats <strong>Use a shared tracker…</strong>.</p>
+</blockquote>
+<h2 id="8-where-data-is-stored">8. Where data is stored</h2>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -404,8 +590,8 @@ hr { display:none; }
 </tr>
 </tbody>
 </table></div>
-<p>Data is per Windows user on each PC. To move to a new PC, export to Excel and import it there (or copy <code>tracker.db</code>).</p>
-<h2 id="8-troubleshooting">8. Troubleshooting</h2>
+<p>Data is per Windows user on each PC. To move to a new PC, export to Excel and import it there (or copy <code>tracker.db</code>). For a client that uses a <strong>shared tracker</strong> (section 7), the records live in the shared OneDrive workbook; each laptop's <code>tracker.db</code> holds a copy that updates itself.</p>
+<h2 id="9-troubleshooting">9. Troubleshooting</h2>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -457,6 +643,30 @@ hr { display:none; }
 <tr>
 <td>Escalations keep coming for an item we're handling</td>
 <td>On <strong>Milestones</strong>, select the item and click <strong>Mark in progress</strong> (or <strong>Mark done</strong> when finished).</td>
+</tr>
+<tr>
+<td>"Change this in the shared tracker"</td>
+<td>The client uses a shared tracker: make the change in the Excel workbook (<strong>Open shared tracker</strong>).</td>
+</tr>
+<tr>
+<td>Shared tracker changes don't show up</td>
+<td>Check that OneDrive is running and synced (cloud icon in the taskbar), the folder is set to <strong>Always keep on this device</strong>, and the editor's Excel has <strong>AutoSave</strong> on. Then click <strong>Update now</strong>.</td>
+</tr>
+<tr>
+<td>"The shared tracker can't be found"</td>
+<td>The folder was moved or renamed, or is no longer synced. Add the shortcut again (section 7, <em>Join it</em>) and use <strong>Use a shared tracker…</strong>.</td>
+</tr>
+<tr>
+<td>Shared tracker update "on hold"</td>
+<td>The workbook lost more than half of the records. Restore it in OneDrive (<strong>Version history</strong>), or click <strong>Apply removal</strong> if intended.</td>
+</tr>
+<tr>
+<td>Nobody gets reminders for a shared client</td>
+<td><strong>Data &amp; Settings → Import &amp; backups → Shared tracker</strong> shows which laptop sends them. That laptop needs automatic emails on and a complete team; or click <strong>Send reminders from this laptop</strong> on another one.</td>
+</tr>
+<tr>
+<td>Escalations continue although we set Done in Excel</td>
+<td>The row's dates were renewed while it already said <em>Done</em>: set it to <em>Not started</em>, then to <em>In progress</em> / <em>Done</em> again (see <strong>Rows to check</strong>).</td>
 </tr>
 <tr>
 <td>Something went wrong message</td>

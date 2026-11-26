@@ -1,6 +1,6 @@
 # Immigration Tracker — Client Guide
 
-Immigration Tracker replaces the *Expatriate Quota & CERPAC Tracker* Excel workbook with a desktop app. It tracks two things for each of your clients, each in its own list: **EQ (Expatriate Quota) positions** and **CERPACs** (one per expat, linked to the EQ position the expat holds). It calculates every expiry, blackout and renewal date automatically, shows them on a dashboard, and emails reminders before things expire.
+Immigration Tracker replaces the *Expatriate Quota & CERPAC Tracker* Excel workbook with a desktop app. It tracks four registers for each of your clients: **EQ (Expatriate Quota) positions**, **CERPACs** (one per expat, linked to the EQ position the expat holds), **TWPs** (Temporary Work Permits) and **business visas**. A client's records can be kept on one laptop, or in a **shared tracker** on OneDrive that the whole team uses (section 7). It calculates every expiry, blackout and renewal date automatically, shows them on a dashboard, and emails reminders before things expire.
 
 ---
 
@@ -88,7 +88,22 @@ Edit, Delete and the other buttons that act on selected rows are greyed out unti
 
 **Notices** are sent **once**, when the notice date is reached: **EQ notification 7 months** before EQ expiry, **CERPAC notifications 4 months and 1 month** before CERPAC expiry, and **TWP (30 days) and business visa (14 days)** notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional **countdown reminders** (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.
 
+**When the first notice goes out (always to the Owner first):**
+
+| Register | First notice | Counted from |
+|---|---|---|
+| **EQ** | 7 months before | EQ expiry |
+| **CERPAC** | 4 months before, and again 1 month before | CERPAC expiry |
+| **TWP** | 30 days before | Expected departure (arrival + 90 days); expiry if no arrival is recorded yet |
+| **Business visa** | 14 days before | Expected departure (arrival + 30 days); expiry if no arrival is recorded yet |
+
+If a TWP or business visa expires before the expected departure, the app warns about both dates.
+
 If nobody acts on an item, the app **follows up and escalates** automatically, as described below.
+
+**In short:** the notice always goes to the **Owner**, who informs the expat (or whoever is involved) and marks the item **In progress** or **Done** in the app. If the Owner doesn't, the **Manager** is emailed, so they can follow up with the Owner. If the item is still untouched, the **Partner** gets an escalation.
+
+> **Example (TWP):** an expat arrives on 1 March, so the expected departure is 30 May. On **30 April** the Owner gets the notice. If the item is still *Not started*: the Owner gets a second reminder on **3 May**, the Manager is emailed on **7 May** and the Partner on **14 May**. Countdown reminders follow on 23, 27 and 29 May until the item is marked *Done*.
 
 ### Who receives what: roles
 
@@ -128,6 +143,8 @@ After the first email about an item, the app checks every day whether someone ha
 **Change the timing:** on **Notifications → Reminder schedule → Escalation**, set the days for **Owners again after**, **Manager after** and **Partner after**, then click **Save settings**. Set a step to **Off** to skip it. Untick **Escalate items still 'Not started'…** to turn escalation off completely. Each step must come after the previous one.
 
 ### Stop the reminders: mark items on the Milestones page
+
+> **Shared tracker clients** (section 7): set the **Action status** column in the shared Excel workbook instead. The Milestones page then shows it, and the buttons below are switched off.
 
 Escalation only happens when nobody records that work has started. When you pick up an item:
 
@@ -194,7 +211,99 @@ To undo a change: **Data & Settings → Import & backups → Restore previous da
 
 **Archiving a client** hides it, its records and its reminders, but deletes nothing. Bring it back with **Data & Settings → Clients → Archived clients…**.
 
-## 7. Where data is stored
+## 7. Shared tracker: one central workbook for the whole team (OneDrive)
+
+Without a shared tracker, each laptop keeps its own copy of the data. With one, **a single Excel workbook in a shared OneDrive folder is the central database** for a client. Everyone works from the same records and sees the same dates and statuses, and one set of reminder emails goes out. It is free and uses only your organisation's OneDrive and Excel.
+
+### How it works
+
+```
+              Shared OneDrive folder (your organisation)
+              └── Immigration Tracker - <Client>.xlsx    ← the single source of truth
+                       ▲                                   │ OneDrive syncs it to every laptop
+   Editors ────────────┘ edit in Excel                     ▼
+   (several at once is fine)               Immigration Tracker app on each laptop
+                                           reads the workbook: dashboard, milestones, charts
+                                           + ONE laptop sends the reminder emails
+```
+
+- **The workbook is the database.** Records are added, changed and removed **in Excel**, desktop or browser. The app never writes to the workbook.
+- **The app updates itself.** Every app checks the workbook every 30 seconds and picks up changes once OneDrive has synced them, usually within a minute. The record pages show *Last updated …*. **Update now** (Data & Settings → Import & backups) reads it straight away.
+- **The app is read-only for a shared client.** Add, Edit, Delete, Update FMI approval, Record departure and Mark in progress / done show *Change this in the shared tracker*, with a button that opens the workbook.
+- **Several people can edit at the same time.** Excel's co-authoring (AutoSave) merges everyone's changes and shows who is editing where. If two people change the *same cell* at the same moment, the last change wins.
+- **Nothing is lost.** OneDrive keeps every version of the workbook (**Version history**), the app keeps its daily backups, and every change the app picks up is listed in **Activity History** as *Updated by import (shared tracker)*.
+
+### Who can edit and who can only view
+
+This is set by sharing the **OneDrive folder**, not in the app:
+
+| Access | Give it to | They can |
+|---|---|---|
+| **Can edit** | People who update records (usually the Owners) | Edit the workbook in Excel and use the app |
+| **Can view** | Managers, Partners, anyone who only needs to look | Open the workbook read-only and use the app (dashboard, filters, charts, exports) |
+
+To change access later: in OneDrive, right-click the folder → **Manage access**.
+
+### Set it up (once, by one person)
+
+1. In the app, choose the client in the sidebar and check its records are up to date.
+2. In File Explorer, create a folder in your **organisation's OneDrive**, for example `OneDrive - <Company>\Immigration Tracker - <Client>`.
+3. **Data & Settings → Import & backups → Shared tracker → Create shared tracker…** and save the workbook in that folder. The app writes the client's records into it and connects the client to it.
+4. Share the **folder**: right-click it → **Share**, then give **Can edit** or **Can view** as in the table above.
+5. This laptop becomes the one that **sends the reminder emails** for the client (see *Who sends the reminders* below). Make sure its **Notifications** settings, including the client's team, are complete.
+
+### Join it (everyone else)
+
+1. Open the shared folder from the sharing email, or in OneDrive on the web under **Shared**, and click **Add shortcut to My files**. The folder now syncs to your laptop.
+2. In File Explorer, right-click the folder → **Always keep on this device**, so the app can always read the latest version.
+3. In the app: add the client if you don't have it yet (**Data & Settings → Clients → + New client**), choose it in the sidebar, then **Data & Settings → Import & backups → Use a shared tracker…** and pick the workbook in that folder.
+4. The app shows what the workbook contains and asks you to confirm. From then on, the client's records come from the workbook. Any records you had for that client in the app are replaced, after a backup.
+
+### Everyday use
+
+| To… | Do this in the workbook |
+|---|---|
+| Add a record | Type it in the next blank row of the right sheet. The blank rows already have the formulas, so dates calculate as you type. |
+| Change a record | Change the cell. Dates must be real dates, e.g. `15/03/2027`; Excel rejects anything else. |
+| Remove a record | Delete the row, or clear its name / title. |
+| Record that an expat left (TWP / business visa) | Type the date in **Actual departure**. |
+| Show you are handling an item | Set **Action status** to *In progress* (stops escalation), or *Done* when finished (stops all emails for it). |
+| Add an expat without an EQ position, or a second expat on a position | Use the **Other CERPACs** sheet. Type the EQ position title exactly as on the EQ & CERPAC sheet to link it, or leave it blank. |
+
+The workbook has these sheets:
+
+| Sheet | Contents | Action status columns |
+|---|---|---|
+| **EQ & CERPAC Tracker** | One row per EQ position and the expat holding it, with **NOTES** (EQ) and **CERPAC NOTES** | **EQ ACTION STATUS** and **CERPAC ACTION STATUS** |
+| **Other CERPACs** | CERPACs not on the EQ & CERPAC sheet | **CERPAC ACTION STATUS** |
+| **TWP** | Temporary Work Permits | **ACTION STATUS** |
+| **Business Visa** | Business visas | **ACTION STATUS** |
+
+**Action status in the shared tracker** works exactly like *Mark in progress / Mark done* (section 5). The Owner gets the notice, informs the expat, then sets the status in Excel. If it stays blank or *Not started*, the Manager and then the Partner are emailed as usual.
+
+> **After a renewal, reset the status.** When you type a new expiry, FMI approval or arrival date, set the row's Action status back to *Not started*, then update it as you work on the new expiry. If a row still says *Done* from the old expiry, the app does **not** apply it to the new one, so reminders for the new date are never silenced by mistake. The app lists such rows under **Rows to check**.
+
+**The header rows are protected**, so columns can't be renamed, moved or deleted by accident; the app needs them as they are. Everything below the headers can be edited, sorted and filtered. There is no password: someone who really needs to change the layout can use **Review → Unprotect Sheet**, but the column headers must stay the same.
+
+### Who sends the reminders
+
+For a shared client, **only one laptop sends the reminder and escalation emails**, so nobody gets the same email twice. That laptop is named in a small file next to the workbook (`… - reminder sender.txt`; don't edit or delete it). **Data & Settings → Import & backups → Shared tracker** shows which laptop it is.
+
+- The person who creates the shared tracker becomes the sender.
+- To move it, for example to a laptop that is on every day, click **Send reminders from this laptop** on the new laptop.
+- The sending laptop needs the client's team (Owners, Managers, Partners), the email delivery settings and **Send notification emails automatically** set up in **Notifications**. Other laptops don't send anything for that client.
+- Before every reminder check, the sender reads the latest workbook, so emails follow what the team has entered.
+
+### Safety checks
+
+- **Big deletions are held.** If the workbook suddenly has fewer than half of the client's records (for example rows deleted by mistake), the app keeps its current data and shows a warning. Either restore the workbook in OneDrive (**right-click → Version history**), or click **Apply removal** if it was intended.
+- **Missing or locked workbook.** If the workbook can't be read (OneDrive not running, folder moved, file being synced), the app keeps showing the last data it read and says so on the record pages. It tries again automatically.
+- **Rows to check.** Missing or unusual values in the workbook are listed under **Data & Settings → Import & backups → Rows to check…**. They are used as they are; fix them in Excel.
+- **Stop sharing** disconnects a client on this laptop only. The app keeps the last data it read, and the workbook and other people's apps are not affected.
+
+> Don't rename or move the workbook or its folder after people have joined; everyone's app looks for it at its synced location. If you must, each person repeats **Use a shared tracker…**.
+
+## 8. Where data is stored
 
 | What | Location |
 |---|---|
@@ -202,9 +311,9 @@ To undo a change: **Data & Settings → Import & backups → Restore previous da
 | Automatic backups (last 20) | `%APPDATA%\ImmigrationTracker\backups\` (**Open backups folder** in Data & Settings) |
 | Reminder log / error log | `%APPDATA%\ImmigrationTracker\alerts.log`, `error.log` |
 
-Data is per Windows user on each PC. To move to a new PC, export to Excel and import it there (or copy `tracker.db`).
+Data is per Windows user on each PC. To move to a new PC, export to Excel and import it there (or copy `tracker.db`). For a client that uses a **shared tracker** (section 7), the records live in the shared OneDrive workbook; each laptop's `tracker.db` holds a copy that updates itself.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | Fix |
 |---|---|
@@ -219,5 +328,11 @@ Data is per Windows user on each PC. To move to a new PC, export to Excel and im
 | "The saved SMTP password can't be read" | The password was saved by another Windows user or on another PC. Type it again in **Notifications → Delivery** and click **Save settings**. |
 | Manager / Partner never get escalations | Make sure someone on the client's team has that role and is *Active*, escalation is ticked, and the step isn't set to *Off*. Items marked *In progress* or *Done* are never escalated. |
 | Escalations keep coming for an item we're handling | On **Milestones**, select the item and click **Mark in progress** (or **Mark done** when finished). |
+| "Change this in the shared tracker" | The client uses a shared tracker: make the change in the Excel workbook (**Open shared tracker**). |
+| Shared tracker changes don't show up | Check that OneDrive is running and synced (cloud icon in the taskbar), the folder is set to **Always keep on this device**, and the editor's Excel has **AutoSave** on. Then click **Update now**. |
+| "The shared tracker can't be found" | The folder was moved or renamed, or is no longer synced. Add the shortcut again (section 7, *Join it*) and use **Use a shared tracker…**. |
+| Shared tracker update "on hold" | The workbook lost more than half of the records. Restore it in OneDrive (**Version history**), or click **Apply removal** if intended. |
+| Nobody gets reminders for a shared client | **Data & Settings → Import & backups → Shared tracker** shows which laptop sends them. That laptop needs automatic emails on and a complete team; or click **Send reminders from this laptop** on another one. |
+| Escalations continue although we set Done in Excel | The row's dates were renewed while it already said *Done*: set it to *Not started*, then to *In progress* / *Done* again (see **Rows to check**). |
 | Something went wrong message | Your data is safe. Send `%APPDATA%\ImmigrationTracker\error.log` to support. |
 | Wrong old version opens | Delete any older copies of `ImmigrationTracker.exe` (e.g. on the Desktop) and use the new one. |

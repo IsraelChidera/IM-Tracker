@@ -66,6 +66,8 @@ def run_headless_alerts() -> int:
         logging.getLogger("immigration_tracker.alerts").warning("Data file busy, alerts skipped: %s", exc)
         return 1
     try:
+        from immigration_tracker.shared import sync_all
+        sync_all(db)  # shared trackers: send from the latest version of the workbook
         return 1 if run_alerts(db, TrackerService(db)).error else 0
     except Exception:
         logging.getLogger("immigration_tracker.alerts").exception("Alert run failed")

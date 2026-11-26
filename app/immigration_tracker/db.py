@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import rules as R
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 DEFAULT_CLIENT = "Default client"
 RECORD_TABLES = ("eq_positions", "cerpacs", *(p.table for p in R.PERMIT_TYPES))  # tables of tracked records
 _LABEL_COLUMN = {"eq_positions": "title", "cerpacs": "expat",
@@ -157,6 +157,17 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX IF NOT EXISTS ix_{p.table}_client ON {p.table}(client_id);
     """ for p in R.PERMIT_TYPES),
+    # v11 (Nov 2026): shared tracker. The Action status each record had in the shared Excel workbook, and the items
+    # (matter keys) it was applied to, so a status left over from before a renewal isn't carried to the new expiry.
+    11: """
+    CREATE TABLE IF NOT EXISTS shared_actions (
+        client_id INTEGER NOT NULL,
+        rkey TEXT NOT NULL,
+        action TEXT NOT NULL,
+        matters TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (client_id, rkey)
+    );
+    """,
 }
 
 ROLES = ("Owner", "Manager", "Partner")
@@ -660,7 +671,18 @@ class Database:
     def matter_statuses(self) -> dict[str, str]:
         return {r[0]: r[1] for r in self.conn.execute("SELECT matter, status FROM matter_status")}
 
-    def set_matter_status(self, matter: str, status: str, label: str = "") -> None:
+    def shared_actions(self, client_id: int) -> dict[str, tuple[str, set[str]]]:
+        """Shared tracker: record key -> (Action status in the workbook, the items it was applied to)."""
+        rows = self.conn.execute("SELECT rkey, action, matters FROM shared_actions WHERE client_id = ?", (client_id,))
+        return {r[0]: (r[1], {m for m in r[2].split("\n") if m}) for r in rows}
+
+    def set_shared_actions(self, client_id: int, actions: dict[str, tuple[str, set[str]]]) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM shared_actions WHERE client_id = ?", (client_id,))
+            self.conn.executemany("INSERT INTO shared_actions(client_id, rkey, action, matters) VALUES (?, ?, ?, ?)",
+                                  [(client_id, k, a, "\n".join(sorted(m))) for k, (a, m) in actions.items()])
+
+    def set_matter_status(self, matter: str, status: str, label: str = "", by: str | None = None) -> None:
         row = self.conn.execute("SELECT status FROM matter_status WHERE matter = ?", (matter,)).fetchone()
         old = row[0] if row else STATUS_NOT_STARTED
         if old == status:
@@ -672,7 +694,7 @@ class Database:
                 self.conn.execute("INSERT OR REPLACE INTO matter_status(matter, status, updated_at, updated_by) "
                                   "VALUES (?, ?, ?, ?)",
                                   (matter, status, datetime.now().isoformat(timespec="seconds"),
-                                   os.environ.get("USERNAME")))
+                                   by or os.environ.get("USERNAME")))
             self._log("Status changed", "milestone", label or matter, "action status", old, status,
                       client_id=_matter_client(matter))
 

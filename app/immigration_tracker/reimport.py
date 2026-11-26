@@ -9,6 +9,9 @@ Merge rules (file wins, except where a blank cell would erase app data):
 - TWPs and business visas are matched by expat name and approval / issue date, then by name alone when it is unique
   on both sides. A new approval / issue date is a new document, so blank cells then clear the old dates.
   A register whose sheet is not in the file is left untouched.
+- mirror=True (shared tracker): the file is the single source of truth, so a blank cell clears the app's value too
+  (except CERPAC notes when the file has no CERPAC NOTES column), and a CERPAC on the 'Other CERPACs' sheet without an
+  EQ position is unlinked from its position.
 - who holds a position: the file wins. A CERPAC whose position the file shows as vacant (or held by someone
   else) is unlinked from it; the CERPAC itself is kept unless "Replace" is chosen.
 """
@@ -104,12 +107,12 @@ def _match(existing: list, incoming: list) -> tuple[list[tuple[object, object]],
     return pairs, unmatched, left
 
 
-def _merge(old, new, names) -> tuple[object, list]:
+def _merge(old, new, names, keep=_KEEP_IF_BLANK) -> tuple[object, list]:
     merged = replace(old)
     changed = []
     for name in names:
         value = getattr(new, name)
-        if name in _KEEP_IF_BLANK and value in (None, ""):
+        if name in keep and value in (None, ""):
             continue
         if (getattr(old, name) or None) != (value or None):
             changed.append((name, getattr(old, name), value))
@@ -120,13 +123,16 @@ def _merge(old, new, names) -> tuple[object, list]:
 def plan_import(existing: list[EQPosition], incoming: list[EQPosition],
                 existing_cerpacs: list[Cerpac] = (), incoming_cerpacs: list[tuple[int | None, Cerpac]] = (),
                 existing_permits: dict[str, list[Permit]] | None = None,
-                incoming_permits: dict[str, list[Permit]] | None = None) -> ImportPlan:
+                incoming_permits: dict[str, list[Permit]] | None = None, mirror: bool = False,
+                cerpac_notes_in_file: bool = True) -> ImportPlan:
+    keep = {"day_before"} if mirror else _KEEP_IF_BLANK  # day_before None: the file doesn't say
+    cp_keep = keep if cerpac_notes_in_file or not mirror else keep | {"notes"}
     index_of = {id(rec): i for i, rec in enumerate(incoming)}
     pairs, new, gone = _match(existing, incoming)
     plan = ImportPlan()
     target: dict[int, int | None] = {}  # file row -> id of the existing position it updates (None = new)
     for old, rec in pairs:
-        merged, changed = _merge(old, rec, _EQ_FIELDS)
+        merged, changed = _merge(old, rec, _EQ_FIELDS, keep)
         i = index_of[id(rec)]
         target[i] = old.id
         plan.positions.append(Change(UPDATED if changed else UNCHANGED, merged, changed, EQ, i))
@@ -150,9 +156,12 @@ def plan_import(existing: list[EQPosition], incoming: list[EQPosition],
             plan.cerpacs.append(Change(NEW, replace(rec, id=None), [("eq_id", _NONE, new_title)], CERPAC, i))
             continue
         left.remove(hit)
-        merged, changed = _merge(hit, rec, _CERPAC_FIELDS)
+        merged, changed = _merge(hit, rec, _CERPAC_FIELDS, cp_keep)
         if i is not None and (want is None or hit.eq_id != want):
             changed.append(("eq_id", titles.get(hit.eq_id, _NONE), new_title))
+        elif i is None and mirror and hit.eq_id is not None:  # listed without an EQ position
+            changed.append(("eq_id", titles.get(hit.eq_id, _NONE), _NONE))
+            merged.eq_id = None
         plan.cerpacs.append(Change(UPDATED if changed else UNCHANGED, merged, changed, CERPAC, i))
     # CERPACs only in the app. If the file shows their position (vacant or held by someone else), the file wins:
     # they are unlinked from it.
@@ -161,11 +170,11 @@ def plan_import(existing: list[EQPosition], incoming: list[EQPosition],
         changed = [("eq_id", titles.get(old.eq_id, _NONE), _NONE)] if old.eq_id in in_file else []
         plan.cerpacs.append(Change(NOT_IN_FILE, old, changed, CERPAC))
     for source, recs in (incoming_permits or {}).items():
-        plan.permits[source] = _plan_permits(source, (existing_permits or {}).get(source, []), recs)
+        plan.permits[source] = _plan_permits(source, (existing_permits or {}).get(source, []), recs, keep)
     return plan
 
 
-def _plan_permits(source: str, existing: list[Permit], incoming: list[Permit]) -> list[Change]:
+def _plan_permits(source: str, existing: list[Permit], incoming: list[Permit], keep=_KEEP_IF_BLANK) -> list[Change]:
     left, rest, pairs = list(existing), [], {}
     for rec in incoming:  # same expat and same document
         hit = next((e for e in left if _norm(e.expat) == _norm(rec.expat) and e.approval_date == rec.approval_date), None)
@@ -186,7 +195,7 @@ def _plan_permits(source: str, existing: list[Permit], incoming: list[Permit]) -
             out.append(Change(NEW, replace(rec, id=None), kind=source))
             continue
         renewed = bool(old.approval_date and rec.approval_date and old.approval_date != rec.approval_date)
-        merged, changed = _merge(old, rec, _PERMIT_FIELDS)
+        merged, changed = _merge(old, rec, _PERMIT_FIELDS, keep)
         if renewed:  # a new document: the old one's dates must not be carried over into blank cells
             for name in ("expiry", "arrival", "departed"):
                 if getattr(rec, name) is None and getattr(old, name) is not None:
