@@ -243,7 +243,7 @@ class EQDialog(_BaseDialog):
                          self.day_before.isChecked())
         shelf = "Expired" if c.shelf_life_months is None and c.expiry else c.shelf_life_months
         items = [
-            ("EQ expiry", fmt_date(c.expiry)), ("EQ notification (7 mo)", fmt_date(c.eq_notification)),
+            ("EQ expiry", fmt_date(c.expiry)), ("EQ notification (12 mo)", fmt_date(c.eq_notification)),
             ("Blackout (6 mo)", fmt_date(c.blackout_date)), ("EQ status", c.status),
             ("Lifespan end", fmt_date(c.validity)), ("Renewal", c.lifecycle or "—"),
             ("Shelf life", (f"{shelf} month{'s' if shelf != 1 else ''}" if isinstance(shelf, int)
@@ -495,7 +495,7 @@ class FmiUpdateDialog(_BaseDialog):
         start = current.pop() if len(current) == 1 else None
         self.fmi = OptionalDate(start or today, optional=False, name="Most recent FMI approval")
         self.form.addRow(_label("Most recent FMI approval"), self.fmi)
-        self.root.addWidget(_hint("EQ expiry = FMI approval + 2 years. The EQ notification (7 months), blackout "
+        self.root.addWidget(_hint("EQ expiry = FMI approval + 2 years. The EQ notification (12 months), blackout "
                                   "(6 months) and renewal state recalculate for every selected position."))
         self.preview = QLabel()
         self.preview.setObjectName("Computed")
@@ -517,7 +517,7 @@ class FmiUpdateDialog(_BaseDialog):
             return " · ".join(f"{v} {k}" if len(values) > 1 else k for k, v in counts.items())
 
         self.preview.setText(_preview_html([
-            ("New EQ expiry", fmt_date(c.expiry)), ("EQ notification (7 mo)", fmt_date(c.eq_notification)),
+            ("New EQ expiry", fmt_date(c.expiry)), ("EQ notification (12 mo)", fmt_date(c.eq_notification)),
             ("Blackout (6 mo)", fmt_date(c.blackout_date)), ("EQ status", summary([x.status for x in calcs])),
             ("Renewal", summary([x.lifecycle for x in calcs])),
         ], per_row=3))

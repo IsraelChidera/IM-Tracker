@@ -43,7 +43,7 @@ After this, **the app is your tracker**: you no longer need to maintain the Exce
 | Page | What it's for |
 |---|---|
 | **Dashboard** | A report in the style of Power BI. Use the **Type** slicer (All / EQ / CERPAC / TWP / Business visa) and the **milestone window** to filter it. It shows six headline cards, expiry and status charts, and tiles grouped into **EQ positions** and **CERPAC** (e.g. *EQ notification due*, *EQ in blackout*, *Expired EQs*, *Final-term EQs*, *CERPAC 4-month / 1-month notice*). **Click any card, tile, slice or bar** to open the matching filtered list. Below: **Action required** (each record with *why it is flagged* and the *next step*; double-click or press Enter to open it) and **Upcoming milestones**. On a smaller window the dashboard rearranges itself into fewer columns. |
-| **EQ Positions** | All EQ positions with EQ status, Renewal, the expat holding it (*Vacant* if none), EQ expiry, EQ notification, blackout and lifespan end. Filter by **EQ status** (including **Vacant** and **Filled**), **Renewal**, the **year** and **month** of the EQ expiry, and **upcoming expiry** (*Already expired*, or expiring within 30 / 60 / 90 days, 6 or 12 months). Filters combine, e.g. 2027 + March. The search box above the table finds an EQ position or expat by name. **Update FMI approval…** sets a new FMI approval date for the selected rows at once (EQ expiry and notices recalculate). |
+| **EQ Positions** | All EQ positions with EQ status, Renewal, the expat holding it (*Vacant* if none), that expat's **CERPAC expiry** (red once passed), EQ expiry, EQ notification, blackout and lifespan end. Filter by **EQ status** (including **Vacant** and **Filled**), **Renewal**, the **year** and **month** of the EQ expiry, and **upcoming expiry** (*Already expired*, or expiring within 30 / 60 / 90 days, 6 or 12 months). Filters combine, e.g. 2027 + March. The search box above the table finds an EQ position or expat by name. **Update FMI approval…** sets a new FMI approval date for the selected rows at once (EQ expiry and notices recalculate). |
 | **CERPAC** | One record per expat: name, the EQ position they hold, CERPAC expiry, days left, CERPAC status and both CERPAC notice dates, plus the status, expiry and blackout date of their EQ position (a CERPAC can't be renewed on an EQ in blackout or expired). Filter by CERPAC status, EQ status, the **year** and **month** of the CERPAC expiry and **upcoming expiry**; search by expat name or EQ position. Add, edit or delete CERPACs here; to move an expat to another position, edit the CERPAC and choose the new **EQ position held**. Deleting an EQ position keeps its CERPAC (shown as *No EQ position*); deleting a CERPAC makes its position vacant. |
 | **TWP** and **Business Visa** | One register each: expat, approval / issue date, expiry, arrival, **expected departure** (TWP: arrival + 90 days; business visa: arrival + 30 days), days left, notice date and status. **Date check** shows *Expires before departure* when the document runs out before the expected departure. When an expat has left, select them and click **Record departure…**: reminders stop and they show as *Departed*. Filter by status, expiry year / month, upcoming expiry and upcoming departure. |
 | **Milestones** | Every EQ, CERPAC, TWP and business visa milestone with its date, **Action** status (*Not started*, *In progress*, *Done*), expiry date, state (*Upcoming*, *Due now*, *Expired*, *Passed*) and a plain-English description. **Mark in progress / Mark done** stop escalation emails (see section 5). Double-click a milestone to open its record. |
@@ -70,7 +70,8 @@ Edit, Delete and the other buttons that act on selected rows are greyed out unti
 | Item | Rule |
 |---|---|
 | EQ expiry | Most recent FMI approval + 2 years (update the FMI approval date in the app when a renewal is approved). Positions ticked **Expires the day before the 2-year anniversary** expire one day earlier |
-| EQ notification | 7 months before EQ expiry |
+| EQ notification | 12 months before EQ expiry |
+| EQ status | *On Track* → *EQ Notify* (from 12 months before expiry) → *Heads-up* (8 months: blackout in 2 months) → *EQ Blackout* (6 months) → *EQ Expired* |
 | EQ blackout | Closes 6 months before EQ expiry (no new expat or CERPAC renewal on that EQ) |
 | CERPAC notifications | 4 months and 1 month before CERPAC expiry |
 | TWP | Expected departure = arrival + 90 days; notice 30 days before it, or 30 days before expiry while no arrival is recorded |
@@ -86,13 +87,13 @@ Edit, Delete and the other buttons that act on selected rows are greyed out unti
 
 ### What gets sent
 
-**Notices** are sent **once**, when the notice date is reached: **EQ notification 7 months** before EQ expiry, **CERPAC notifications 4 months and 1 month** before CERPAC expiry, and **TWP (30 days) and business visa (14 days)** notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional **countdown reminders** (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.
+**Notices** are sent **once**, when the notice date is reached: **EQ notification 12 months** before EQ expiry, **CERPAC notifications 4 months and 1 month** before CERPAC expiry, and **TWP (30 days) and business visa (14 days)** notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional **countdown reminders** (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.
 
 **When the first notice goes out (always to the Owner first):**
 
 | Register | First notice | Counted from |
 |---|---|---|
-| **EQ** | 7 months before | EQ expiry |
+| **EQ** | 12 months before | EQ expiry |
 | **CERPAC** | 4 months before, and again 1 month before | CERPAC expiry |
 | **TWP** | 30 days before | Expected departure (arrival + 90 days); expiry if no arrival is recorded yet |
 | **Business visa** | 14 days before | Expected departure (arrival + 30 days); expiry if no arrival is recorded yet |

@@ -1103,7 +1103,7 @@ def _eq_status_test(row: EQRow, value: str) -> bool:
 
 class EQPage(TablePage):
     title = "EQ Positions"
-    subtitle = ("Expatriate Quota positions: EQ expiry = FMI approval + 2 years · EQ notice 7 months before · "
+    subtitle = ("Expatriate Quota positions: EQ expiry = FMI approval + 2 years · EQ notice 12 months before · "
                 "blackout 6 months before")
     search_hint = "Search by EQ position or expat name…"
     empty_message = ("Import your Excel tracker in Data & Settings → Import & backups, or click "
@@ -1115,17 +1115,19 @@ class EQPage(TablePage):
             Column("S/N", lambda r: r.rec.sn, "int", width=60),
             Column("EQ position title", lambda r: r.rec.title, width=300),
             Column("EQ status", lambda r: r.calc.status, "pill",
-                   "On Track → Heads-up (8 mo) → EQ Notify (7 mo) → EQ Blackout (6 mo) → EQ Expired", 130),
+                   "On Track → EQ Notify (12 mo) → Heads-up (8 mo) → EQ Blackout (6 mo) → EQ Expired", 130),
             Column("Renewal", lambda r: r.calc.lifecycle, "pill",
                    "Renewable · Final term (active, cannot be renewed once expired) · "
                    "Expired – renewable · Expired – non-renewable", 180),
             Column("Expat", lambda r: r.expat or R.VACANT, "text",
                    "Who holds the position, from the CERPAC page (Vacant if no CERPAC is linked)", 170),
+            Column("CERPAC expiry", lambda r: r.cerpac_expiry, "date",
+                   "CERPAC expiry of the expat holding this position (from the CERPAC page)", 120, True),
             Column("First grant", lambda r: r.rec.first_grant, "date", width=115),
             Column("FMI approval", lambda r: r.rec.fmi_approval, "date",
                    "Most recent FMI approval. Use 'Update FMI approval' to change it for selected rows", 120),
             Column("EQ expiry", lambda r: r.calc.expiry, "date", "FMI approval + 2 years", 115, True),
-            Column("EQ notification", lambda r: r.calc.eq_notification, "date", "EQ expiry − 7 months", 125, True),
+            Column("EQ notification", lambda r: r.calc.eq_notification, "date", "EQ expiry − 12 months", 125, True),
             Column("Blackout date", lambda r: r.calc.blackout_date, "date",
                    "EQ expiry − 6 months: EQ unavailable for new expat or CERPAC renewal", 120, True),
             Column("Blackout", lambda r: r.calc.blackout, "pill", "Closed when EQ expiry ≤ today + 6 months", 100),
@@ -1849,7 +1851,7 @@ class DataPage(Page):
 
     # kind -> (type, when it is sent); countdown kinds get "N, N and N days before …" from the settings.
     _RULE_TIMING = {
-        R.EV_EQ_NOTIFY: (R.SRC_EQ, "Once, 7 months before EQ expiry"),
+        R.EV_EQ_NOTIFY: (R.SRC_EQ, "Once, 12 months before EQ expiry"),
         R.EV_CERPAC_NOTIFY: (R.SRC_CERPAC, "Once, 4 months before CERPAC expiry"),
         R.EV_CERPAC_FINAL_NOTIFY: (R.SRC_CERPAC, "Once, 1 month before CERPAC expiry"),
         R.EV_EXPIRY: (R.SRC_EQ, "the EQ expiry date"),
@@ -2398,7 +2400,7 @@ class DataPage(Page):
         self._refresh_notifications()
         rows = [
             ("EQ expiry", "Most recent FMI approval + 2 years (one day less for positions marked “expires the day before”)"),
-            ("EQ notification", "7 months before EQ expiry (email notice)"),
+            ("EQ notification", "12 months before EQ expiry (email notice)"),
             ("EQ blackout", "Closes 6 months before EQ expiry: no new expat or CERPAC renewal on the EQ"),
             ("Heads-up", "8 months before EQ expiry (2 months before blackout)"),
             ("CERPAC notifications", "4 months and 1 month before CERPAC expiry (email notices)"),

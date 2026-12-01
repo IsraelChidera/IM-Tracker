@@ -128,7 +128,7 @@ def test_upgrade_stops_eepnl_reminders_without_deleting_data(tmp_path):
     db.conn.commit()
     db.close()
     db = Database(path)
-    assert db.get_setting("notify_kinds").startswith("EQ notification (7 months),CERPAC expiry,TWP")
+    assert db.get_setting("notify_kinds").startswith("EQ notification (12 months),CERPAC expiry,TWP")
     assert db.conn.execute("SELECT title FROM quotas").fetchall()[0][0] == "OLD QUOTA"  # kept, just not used
 
 

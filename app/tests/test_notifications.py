@@ -235,3 +235,34 @@ def test_test_email_has_examples_when_nothing_is_coming_up(tmp_path):
     db = Database(tmp_path / "t.db")
     subject, body_html, _ = N.build_test_email(db, None, 0, TODAY)
     assert "SAMPLE EQ POSITION" in body_html and "[TEST]" in subject
+
+
+def test_v12_upgrade_keeps_7_month_notices_already_sent(tmp_path):
+    """EQ notice moved from 7 to 12 months: a notice already emailed for an expiry is not emailed again, and its
+    escalation keeps counting from the day it was sent."""
+    from immigration_tracker.db import Database
+    from immigration_tracker.services import TrackerService
+    from records import add_eq
+    today = date(2026, 12, 1)
+    path = tmp_path / "t.db"
+    db = Database(path)
+    cid = db.add_client("Acme")
+    add_eq(db, 1, "ENGINEER", date(2024, 1, 1), date(2025, 3, 15), "Jane", date(2027, 9, 1), client_id=cid)
+    e = next(x for x in TrackerService(db, today, cid).events if x.kind == R.EV_EQ_NOTIFY)
+    assert e.anchor == date(2027, 3, 15) and e.when == date(2026, 3, 15)  # 12 months before expiry
+    old_when = date(2026, 8, 15)  # the 7-month notice date under the old rule
+    old_key = N.event_key(e).replace(f"|{R.EV_EQ_NOTIFY}|{e.when.isoformat()}", f"|{R.EV_EQ_NOTIFY_OLD}|{old_when}")
+    with db.conn:
+        db.conn.execute("INSERT INTO sent_alerts(event_key, threshold, kind, position, person, due_date, sent_at, "
+                        "recipients, client_id) VALUES (?, 0, ?, 'ENGINEER', 'Jane', ?, '2026-08-15T09:00:00', "
+                        "'a@b.c', ?)", (old_key, R.EV_EQ_NOTIFY_OLD, old_when.isoformat(), cid))
+        db.conn.execute("UPDATE settings SET value = ? WHERE key = 'notify_kinds'",
+                        (f"{R.EV_EQ_NOTIFY_OLD},CERPAC expiry",))
+        db.conn.execute("PRAGMA user_version = 11")
+    db.close()
+    db = Database(path)
+    assert db.get_setting("notify_kinds") == f"{R.EV_EQ_NOTIFY},CERPAC expiry"
+    svc = TrackerService(db, today, cid)
+    assert not [a for a in N.pending_alerts(db, svc) if a.event.kind == R.EV_EQ_NOTIFY]
+    assert (N.event_key(e), N.NOTICE_THRESHOLD) in db.sent_alert_keys()
+    db.close()

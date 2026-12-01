@@ -88,7 +88,7 @@ def test_sidebar_has_separate_eq_and_cerpac_pages(app, tmp_path):
     eq, cp = w.pages["eq"], w.pages["cerpac"]
     w.show_page("eq")
     headers = [c.header for c in eq.columns]
-    assert "CERPAC expiry" not in headers and "CERPAC status" not in headers
+    assert "CERPAC expiry" in headers and "CERPAC status" not in headers  # the holder's CERPAC date, for reference
     assert eq.table.proxy.rowCount() == 2
     eq.apply_filters({"status": R.VACANT})
     assert eq.table.proxy.rowCount() == 1

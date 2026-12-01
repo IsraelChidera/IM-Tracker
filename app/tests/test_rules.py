@@ -36,7 +36,7 @@ def test_row_sn5_matches_spec():
     assert c.validity == date(2029, 10, 30)
     assert c.renewable == R.RENEWABLE
     assert c.blackout_date == date(2027, 4, 30)
-    assert c.eq_notification == date(2027, 3, 30)
+    assert c.eq_notification == date(2026, 10, 30)  # 12 months before EQ expiry
     assert c.lead_to_blackout == date(2027, 3, 2)
     assert R.compute_cerpac(date(2027, 6, 28), CACHE_TODAY).notification == date(2027, 2, 28)
 
@@ -50,9 +50,11 @@ def test_blank_inputs_do_not_crash():
 
 def test_status_progression():
     fg, fmi = date(2025, 1, 1), date(2025, 1, 1)  # expiry 2027-01-01
-    assert R.compute_eq(fg, fmi, date(2026, 4, 1)).status == R.ST_OK
-    assert R.compute_eq(fg, fmi, date(2026, 5, 2)).status == R.ST_HEADS_UP
-    assert R.compute_eq(fg, fmi, date(2026, 6, 2)).status == R.ST_NOTIFY
+    assert R.compute_eq(fg, fmi, date(2025, 12, 31)).status == R.ST_OK
+    assert R.compute_eq(fg, fmi, date(2026, 1, 1)).status == R.ST_NOTIFY      # 12 months before
+    assert R.compute_eq(fg, fmi, date(2026, 4, 30)).status == R.ST_NOTIFY
+    assert R.compute_eq(fg, fmi, date(2026, 5, 2)).status == R.ST_HEADS_UP    # 8 months: 2 months before blackout
+    assert R.compute_eq(fg, fmi, date(2026, 6, 2)).status == R.ST_HEADS_UP
     assert R.compute_eq(fg, fmi, date(2026, 7, 2)).status == R.ST_BLACKOUT
     assert R.compute_eq(fg, fmi, date(2027, 1, 2)).status == R.ST_EXPIRED
 
@@ -81,7 +83,8 @@ def test_matches_excel_cached_values():
         assert c.blackout_date == _d(ws[f"J{r}"].value), r
         if isinstance(ws[f"K{r}"].value, int):
             assert c.shelf_life_months == ws[f"K{r}"].value, r
-        assert c.eq_notification == _d(ws[f"L{r}"].value), r
+        # The client's template notifies 7 months before expiry; the app now notifies 12 months before (v1.7.0).
+        assert c.eq_notification == R.add_months(_d(ws[f"L{r}"].value), -5), r
         assert c.lead_to_blackout == _d(ws[f"M{r}"].value), r
         if isinstance(ws[f"P{r}"].value, datetime):
             assert cp.notification == _d(ws[f"P{r}"].value), r
@@ -105,10 +108,10 @@ def test_import_roundtrip(tmp_path):
     assert len(again.positions) == len(rep.positions) and len(again.cerpacs) == len(rep.cerpacs)
 
 def test_meeting_example_eq_dates():
-    # FMI approval 12 Dec 2026 -> EQ expiry 12 Dec 2028; notice 7 months before, blackout 6 months before.
+    # FMI approval 12 Dec 2026 -> EQ expiry 12 Dec 2028; notice 12 months before, blackout 6 months before.
     c = R.compute_eq(date(2024, 12, 12), date(2026, 12, 12), date(2026, 12, 13))
     assert c.expiry == date(2028, 12, 12)
-    assert c.eq_notification == date(2028, 5, 12)
+    assert c.eq_notification == date(2027, 12, 12)
     assert c.blackout_date == date(2028, 6, 12)
     assert c.status == R.ST_OK
     assert c.lifecycle == R.LC_FINAL_TERM  # expiry reaches first grant + 4 years

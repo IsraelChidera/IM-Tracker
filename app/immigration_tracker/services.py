@@ -22,6 +22,7 @@ class EQRow:
     rec: EQPosition
     calc: R.EQComputed
     expat: str = ""      # holder(s) of the position, from the linked CERPAC records; blank = vacant
+    cerpac_expiry: date | None = None  # CERPAC expiry of the holder (the earliest, if several)
 
 
 @dataclass
@@ -119,14 +120,17 @@ class TrackerService:
         self.client_names = {c.id: c.name for c in self.db.clients(active_only=False)}
         cerpacs = self.db.cerpacs(self.client_id)
         holders: dict[int, list[str]] = {}
+        cerpac_dates: dict[int, list[date]] = {}
         for c in cerpacs:
             if c.eq_id is not None:
                 holders.setdefault(c.eq_id, []).append(c.expat or "(name not set)")
+                if c.cerpac_expiry:
+                    cerpac_dates.setdefault(c.eq_id, []).append(c.cerpac_expiry)
         self.eq_rows = []
         for p in self.db.eq_positions(self.client_id):
             expat = " / ".join(holders.get(p.id, []))
             self.eq_rows.append(EQRow(p, R.compute_eq(p.first_grant, p.fmi_approval, t, life, expat, p.day_before),
-                                      expat))
+                                      expat, min(cerpac_dates.get(p.id, []), default=None)))
         by_id = {r.rec.id: r for r in self.eq_rows}
         self.cerpac_rows = [CerpacRow(c, R.compute_cerpac(c.cerpac_expiry, t), by_id.get(c.eq_id))
                             for c in cerpacs]
@@ -163,7 +167,7 @@ class TrackerService:
                     R.Event(c.lead_to_blackout, R.EV_HEADS_UP, p.title, person, R.SRC_EQ, p.id, c.blackout_date,
                             f"Blackout closes {fmt(c.blackout_date)} (2 months away). EQ expires {fmt(c.expiry)}."),
                     R.Event(c.eq_notification, R.EV_EQ_NOTIFY, p.title, person, R.SRC_EQ, p.id, c.expiry,
-                            f"EQ expires {fmt(c.expiry)} in 7 months: {action}."),
+                            f"EQ expires {fmt(c.expiry)} in 12 months: {action}."),
                     R.Event(c.blackout_date, R.EV_BLACKOUT, p.title, person, R.SRC_EQ, p.id, c.expiry,
                             f"EQ expires {fmt(c.expiry)} in 6 months: no new expat or CERPAC renewal on this EQ."),
                     R.Event(c.expiry, R.EV_EXPIRY, p.title, person, R.SRC_EQ, p.id, c.expiry,
@@ -279,7 +283,7 @@ class TrackerService:
                            "Final term: plan replacement or exit before expiry" if final
                            else "Renewal must be in progress; no new expat or CERPAC renewal on this EQ")
             elif c.status == R.ST_NOTIFY:
-                eq_item = (f"7-month notification reached on {fmt(c.eq_notification)}",
+                eq_item = (f"12-month notification reached on {fmt(c.eq_notification)}",
                            "Final term (not renewable): plan replacement or exit" if final
                            else "Start the EQ renewal before the blackout on " + fmt(c.blackout_date))
             if eq_item:
@@ -350,7 +354,7 @@ class TrackerService:
                  f"{n_eq(lambda c: c.lifecycle == R.LC_RENEWABLE)} renewable · {n_eq(lambda c: c.vacant)} vacant",
                  "All EQ positions", "eq"),
             Tile("eq_notify", "eq", "EQ notification due", "amber", n_eq(lambda c: c.status == R.ST_NOTIFY),
-                 "7 months to EQ expiry reached", "EQ notification date (EQ expiry − 7 months) has passed; "
+                 "12 months to EQ expiry reached", "EQ notification date (EQ expiry − 12 months) has passed; "
                  "blackout not yet started", "eq", {"status": R.ST_NOTIFY}),
             Tile("eq_blackout", "eq", "EQ in blackout", "orange", n_eq(lambda c: c.status == R.ST_BLACKOUT),
                  "≤ 6 months to EQ expiry", "Blackout closes 6 months before EQ expiry: no new expat or CERPAC "

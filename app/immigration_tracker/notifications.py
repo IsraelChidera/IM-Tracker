@@ -82,7 +82,7 @@ def matter_key(e: R.Event) -> str:
 
 def due_alerts(events: list[R.Event], today: date, thresholds: list[int], kinds: set[str],
                already_sent: set[tuple[str, int]], done: set[str] = frozenset()) -> list[DueAlert]:
-    """Notices (EQ 7 months, CERPAC 4 and 1 month) go out once from their date until the expiry; the latest
+    """Notices (EQ 12 months, CERPAC 4 and 1 month) go out once from their date until the expiry; the latest
     notice for an expiry supersedes earlier ones. Other milestones get countdown reminders at the tightest
     threshold reached (catches up if a run was missed). Items marked Done get nothing more."""
     ths = sorted(thresholds)
@@ -217,7 +217,7 @@ _BRAND = "#1F3A5F"
 
 # Short notice names: the section already says EQ or CERPAC.
 _KIND_SHORT = {
-    R.EV_EQ_NOTIFY: "7-month notice", R.EV_HEADS_UP: "Blackout in 2 months", R.EV_BLACKOUT: "Blackout starts",
+    R.EV_EQ_NOTIFY: "12-month notice", R.EV_HEADS_UP: "Blackout in 2 months", R.EV_BLACKOUT: "Blackout starts",
     R.EV_EXPIRY: "Expiry", R.EV_CERPAC_NOTIFY: "4-month notice", R.EV_CERPAC_FINAL_NOTIFY: "1-month notice",
     R.EV_CERPAC_EXPIRY: "Expiry",
 }
@@ -432,7 +432,7 @@ def build_email(alerts: list[DueAlert], today: date, escalation_note: str = "",
                f"{' + '.join(parts)} notification{'s' if n != 1 else ''} ({when})")
     heading = f"{n} item{'s' if n != 1 else ''} need{'s' if n == 1 else ''} attention"
     summary = f"{_esc(_counts(items))}. Soonest: <b>{_esc(_soonest(items))}</b>."
-    footer = ["EQ notices go out 7 months before EQ expiry (FMI approval + 2 years); CERPAC notices 4 months and "
+    footer = ["EQ notices go out 12 months before EQ expiry (FMI approval + 2 years); CERPAC notices 4 months and "
               "1 month before CERPAC expiry. "
               + " ".join(f"{p.plural}: {p.notice_days} days before the expected departure (arrival + {p.stay_days} days), "
                          "or before expiry while unused." for p in R.PERMIT_TYPES), escalation_note,
@@ -523,7 +523,7 @@ def _sample_events(svc: TrackerService, limit: int = 6) -> list[R.Event]:
         return events
     return [  # nothing coming up: made-up examples so the layout can still be checked
         R.Event(t + timedelta(days=-3), R.EV_EQ_NOTIFY, "SAMPLE EQ POSITION", "Sample Expat", R.SRC_EQ, 0,
-                t + timedelta(days=210), "EQ expires in 7 months: start EQ renewal."),
+                t + timedelta(days=365), "EQ expires in 12 months: start EQ renewal."),
         R.Event(t + timedelta(days=-2), R.EV_CERPAC_FINAL_NOTIFY, "SAMPLE EQ POSITION", "Sample Expat",
                 R.SRC_CERPAC, 0, t + timedelta(days=28), "CERPAC expires in 1 month: confirm the renewal is filed."),
     ]

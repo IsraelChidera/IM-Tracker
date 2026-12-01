@@ -422,7 +422,7 @@ def eq_headers(lifespan_years: int = R.DEFAULT_LIFESPAN_YEARS) -> list[str]:
         f"RENEWABLE - FMI\n({lifespan_years} years from first grant)",
         "BLACK OUT:  OPEN/CLOSED\n(EQ NOT AVAILABLE FOR NEW EXPAT OR CERPAC RENEWAL 6 MONTHS TO EXPIRY - DIGITAL PLATFORM  RESTRICTION)",
         "SYSTEM BLACKOUT DATE\n(6 months to EQ expiry)", "REMAINING SHELF LIFE \n(MONTHS)\n*including renewal",
-        "EQ NOTIFICATION\n(7 months to EQ expiry)", "LEAD TIME TO BLACKOUT \n(2 months heads up to Blackout)",
+        "EQ NOTIFICATION\n(12 months to EQ expiry)", "LEAD TIME TO BLACKOUT \n(2 months heads up to Blackout)",
         "EXPAT", "CERPAC EXPIRY", "CERPAC NOTIFICATION #1\n(4 months to expiry)",
         "CERPAC NOTIFICATION #2\n(1 month to expiry)", "NOTES",
     ]
@@ -455,7 +455,7 @@ def _eq_formulas(i: int, n: int, day_before: bool) -> list[str]:
         f"=IF(E{i}=\"\",\"\",DATE(YEAR(E{i}), MONTH(E{i})-6, DAY(E{i})))",
         f"=IF(E{i}=\"\",\"\",IFERROR(IF(H{i}=\"Not Renewable\", DATEDIF(TODAY(), E{i}, \"M\"), "
         f"DATEDIF(TODAY(),G{i},\"M\")),\"Expired\"))",
-        f"=IF(E{i}=\"\",\"\",DATE(YEAR(E{i}), MONTH(E{i})-7, DAY(E{i})))",
+        f"=IF(E{i}=\"\",\"\",DATE(YEAR(E{i}), MONTH(E{i})-{R.EQ_NOTIFY_MONTHS}, DAY(E{i})))",
         f"=IF(E{i}=\"\",\"\",DATE(YEAR(E{i}), MONTH(E{i})-8, DAY(E{i})))",
     ]
 

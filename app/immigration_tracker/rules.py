@@ -48,9 +48,10 @@ def datedif_months(start: date | None, end: date | None) -> int | None:
 
 EQ_VALIDITY_YEARS = 2          # EQ expiry = most recent FMI approval + 2 years
 DEFAULT_LIFESPAN_YEARS = 4     # maximum EQ lifespan from first grant (configurable in Data & Settings)
-EQ_NOTIFY_MONTHS = 7           # EQ notification: 7 months before EQ expiry
+EQ_NOTIFY_MONTHS = 12          # EQ notification: 12 months before EQ expiry (was 7 until v1.7.0)
 BLACKOUT_MONTHS = 6            # blackout closes 6 months before EQ expiry
 HEADS_UP_MONTHS = 8            # heads-up: 2 months before blackout
+EQ_NOTIFY_MONTHS_OLD = 7       # before v1.7.0 (database upgrade v12)
 CERPAC_NOTIFY_MONTHS = 4       # CERPAC notification #1
 CERPAC_FINAL_NOTIFY_MONTHS = 1  # CERPAC notification #2
 
@@ -70,7 +71,7 @@ ST_HEADS_UP = "Heads-up"
 ST_NOTIFY = "EQ Notify"
 ST_BLACKOUT = "EQ Blackout"
 ST_EXPIRED = "EQ Expired"
-EQ_STATUSES = [ST_OK, ST_HEADS_UP, ST_NOTIFY, ST_BLACKOUT, ST_EXPIRED, NOT_SET]
+EQ_STATUSES = [ST_OK, ST_NOTIFY, ST_HEADS_UP, ST_BLACKOUT, ST_EXPIRED, NOT_SET]
 
 # Renewal lifecycle of an EQ: separates "will become non-renewable" from "expired and cannot be renewed".
 LC_RENEWABLE = "Renewable"
@@ -105,17 +106,17 @@ def lifecycle(expiry: date | None, lifespan_end: date | None, today: date,
 
 
 def eq_status(expiry: date | None, today: date, heads_up: bool = True) -> str:
-    """On Track → Heads-up (8 months) → EQ Notify (7 months) → EQ Blackout (6 months) → EQ Expired."""
+    """On Track → EQ Notify (12 months) → Heads-up (8 months) → EQ Blackout (6 months) → EQ Expired."""
     if expiry is None:
         return NOT_SET
     if expiry < today:
         return ST_EXPIRED
     if expiry <= edate(today, BLACKOUT_MONTHS):
         return ST_BLACKOUT
-    if today >= add_months(expiry, -EQ_NOTIFY_MONTHS):
-        return ST_NOTIFY
     if heads_up and today >= add_months(expiry, -HEADS_UP_MONTHS):
         return ST_HEADS_UP
+    if today >= add_months(expiry, -EQ_NOTIFY_MONTHS):
+        return ST_NOTIFY
     return ST_OK
 
 
@@ -142,7 +143,7 @@ class EQComputed:
     blackout: str | None = None                # I
     blackout_date: date | None = None          # J
     shelf_life_months: int | None = None       # K
-    eq_notification: date | None = None        # L  EQ notification (7 months)
+    eq_notification: date | None = None        # L  EQ notification (12 months)
     lead_to_blackout: date | None = None       # M  heads-up (8 months)
     status: str = NOT_SET
     lifecycle: str | None = None
@@ -290,7 +291,8 @@ SOURCES = (SRC_EQ, SRC_CERPAC, SRC_TWP, SRC_BV)
 PAGE_OF = {SRC_EQ: "eq", SRC_CERPAC: "cerpac", **{p.source: p.page for p in PERMIT_TYPES}}
 
 EV_HEADS_UP = "EQ blackout heads-up"
-EV_EQ_NOTIFY = "EQ notification (7 months)"
+EV_EQ_NOTIFY = "EQ notification (12 months)"
+EV_EQ_NOTIFY_OLD = "EQ notification (7 months)"  # name before v1.7.0 (saved settings, sent log)
 EV_BLACKOUT = "EQ blackout starts"
 EV_EXPIRY = "EQ expiry"
 EV_CERPAC_NOTIFY = "CERPAC notification (4 months)"

@@ -56,7 +56,7 @@ hr { display:none; }
 </style>
 </head>
 <body>
-<header id="top"><h1>Immigration Tracker — Client Guide</h1><p>Last updated 26 November 2026</p></header>
+<header id="top"><h1>Immigration Tracker — Client Guide</h1><p>Last updated 01 December 2026</p></header>
 <div class="layout">
 <nav aria-label="Contents"><b>Contents</b><a href="#1-what-you-receive">1. What you receive</a><a href="#2-install">2. Install</a><a href="#3-first-time-setup">3. First-time setup</a><a href="#4-everyday-use">4. Everyday use</a><a href="#5-email-notifications-recipients-and-escalation">5. Email notifications, recipients and escalation</a><a href="#6-importing-again-backups-and-recovery">6. Importing again, backups and recovery</a><a href="#7-shared-tracker-one-central-workbook-for-the-whole-team-onedrive">7. Shared tracker: one central workbook for the whole team (OneDrive)</a><a href="#8-where-data-is-stored">8. Where data is stored</a><a href="#9-troubleshooting">9. Troubleshooting</a></nav>
 <main>
@@ -120,7 +120,7 @@ hr { display:none; }
 </tr>
 <tr>
 <td><strong>EQ Positions</strong></td>
-<td>All EQ positions with EQ status, Renewal, the expat holding it (<em>Vacant</em> if none), EQ expiry, EQ notification, blackout and lifespan end. Filter by <strong>EQ status</strong> (including <strong>Vacant</strong> and <strong>Filled</strong>), <strong>Renewal</strong>, the <strong>year</strong> and <strong>month</strong> of the EQ expiry, and <strong>upcoming expiry</strong> (<em>Already expired</em>, or expiring within 30 / 60 / 90 days, 6 or 12 months). Filters combine, e.g. 2027 + March. The search box above the table finds an EQ position or expat by name. <strong>Update FMI approval…</strong> sets a new FMI approval date for the selected rows at once (EQ expiry and notices recalculate).</td>
+<td>All EQ positions with EQ status, Renewal, the expat holding it (<em>Vacant</em> if none), that expat's <strong>CERPAC expiry</strong> (red once passed), EQ expiry, EQ notification, blackout and lifespan end. Filter by <strong>EQ status</strong> (including <strong>Vacant</strong> and <strong>Filled</strong>), <strong>Renewal</strong>, the <strong>year</strong> and <strong>month</strong> of the EQ expiry, and <strong>upcoming expiry</strong> (<em>Already expired</em>, or expiring within 30 / 60 / 90 days, 6 or 12 months). Filters combine, e.g. 2027 + March. The search box above the table finds an EQ position or expat by name. <strong>Update FMI approval…</strong> sets a new FMI approval date for the selected rows at once (EQ expiry and notices recalculate).</td>
 </tr>
 <tr>
 <td><strong>CERPAC</strong></td>
@@ -196,7 +196,11 @@ hr { display:none; }
 </tr>
 <tr>
 <td>EQ notification</td>
-<td>7 months before EQ expiry</td>
+<td>12 months before EQ expiry</td>
+</tr>
+<tr>
+<td>EQ status</td>
+<td><em>On Track</em> → <em>EQ Notify</em> (from 12 months before expiry) → <em>Heads-up</em> (8 months: blackout in 2 months) → <em>EQ Blackout</em> (6 months) → <em>EQ Expired</em></td>
 </tr>
 <tr>
 <td>EQ blackout</td>
@@ -228,7 +232,7 @@ hr { display:none; }
 <p><strong>Status colours:</strong> green = on track / valid · amber = EQ notify / 4-month notice · orange = EQ blackout / 1-month notice / due now · red = expired · purple = final term · grey = vacant / not set.</p>
 <h2 id="5-email-notifications-recipients-and-escalation">5. Email notifications, recipients and escalation</h2>
 <h3 id="what-gets-sent">What gets sent</h3>
-<p><strong>Notices</strong> are sent <strong>once</strong>, when the notice date is reached: <strong>EQ notification 7 months</strong> before EQ expiry, <strong>CERPAC notifications 4 months and 1 month</strong> before CERPAC expiry, and <strong>TWP (30 days) and business visa (14 days)</strong> notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional <strong>countdown reminders</strong> (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.</p>
+<p><strong>Notices</strong> are sent <strong>once</strong>, when the notice date is reached: <strong>EQ notification 12 months</strong> before EQ expiry, <strong>CERPAC notifications 4 months and 1 month</strong> before CERPAC expiry, and <strong>TWP (30 days) and business visa (14 days)</strong> notices before the expected departure (or before expiry while unused). If the PC was off, the notice still goes out until the expiry date; a CERPAC 1-month notice replaces a 4-month notice that was never sent. Optional <strong>countdown reminders</strong> (default 7, 3 and 1 days before) can be ticked for expiry and blackout dates.</p>
 <p><strong>When the first notice goes out (always to the Owner first):</strong></p>
 <div class="table-wrap"><table>
 <thead>
@@ -241,7 +245,7 @@ hr { display:none; }
 <tbody>
 <tr>
 <td><strong>EQ</strong></td>
-<td>7 months before</td>
+<td>12 months before</td>
 <td>EQ expiry</td>
 </tr>
 <tr>

@@ -186,6 +186,17 @@ Non-renewable distinction (lifecycle column "Renewal"):
 - Checked in real Excel (COM): opens without repair, 0 error cells; re-sync after Excel save = no changes.
 - Tests: 104 passing (`tests/test_shared.py`).
 
+### 2026-12-01 — v1.7.0: EQ notice 12 months before expiry; CERPAC expiry on the EQ table
+- User asked for the EQ notice at 12 months (was 7). EQ expiry itself unchanged (FMI + 2 years). Status order is now
+  On Track → EQ Notify (12) → Heads-up (8) → Blackout (6) → Expired. Milestone renamed "EQ notification (12 months)".
+- DB v12 (`_upgrade_eq_notice_v12`): renames the kind in notify_kinds and moves sent 7-month notices onto the
+  12-month key of the same expiry (no duplicate email; escalation keeps its start date).
+- Export writes MONTH(E)-12 and the header "(12 months to EQ expiry)". test_rules compares the template's L column - 5.
+- EQ Positions table: "CERPAC expiry" column (holder's earliest CERPAC expiry; EQRow.cerpac_expiry).
+- Checked: live data (copy) has no shared link, so Excel edits do NOT reach the app until a shared tracker is set up.
+  End-to-end on an email-disabled copy: Excel edits reached the app's 30-second auto-update in 13 s.
+- Tests: 105 passing.
+
 ## Gotchas
 - `EQPosition` no longer has expat/cerpac_expiry: its 6th positional field is now `notes`. Use keywords.
 - `run_in_background` threads must have NO Qt parent: deleting a parent while its QThread runs aborts the app.

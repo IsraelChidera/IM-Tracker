@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import rules as R
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 DEFAULT_CLIENT = "Default client"
 RECORD_TABLES = ("eq_positions", "cerpacs", *(p.table for p in R.PERMIT_TYPES))  # tables of tracked records
 _LABEL_COLUMN = {"eq_positions": "title", "cerpacs": "expat",
@@ -168,19 +168,22 @@ MIGRATIONS: dict[int, str] = {
         PRIMARY KEY (client_id, rkey)
     );
     """,
+    # v12 (Dec 2026): the EQ notice moved from 7 to 12 months before EQ expiry (_upgrade_eq_notice_v12).
+    12: "",
 }
 
 ROLES = ("Owner", "Manager", "Partner")
 STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_DONE = "Not started", "In progress", "Done"
 ACTION_STATUSES = (STATUS_NOT_STARTED, STATUS_IN_PROGRESS, STATUS_DONE)
 
-DEFAULT_NOTIFY_KINDS = ("EQ notification (7 months),CERPAC notification (4 months),CERPAC notification (1 month),"
+DEFAULT_NOTIFY_KINDS = ("EQ notification (12 months),CERPAC notification (4 months),CERPAC notification (1 month),"
                         "EQ expiry,CERPAC expiry," + ",".join(R.PERMIT_KINDS))
 
 # Milestone names used before v3 -> current names (saved in the notify_kinds setting).
 _RENAMED_KINDS = {
     "Lead time to blackout": "EQ blackout heads-up",
-    "Renewal lead time": "EQ notification (7 months)",
+    "Renewal lead time": "EQ notification (12 months)",
+    "EQ notification (7 months)": "EQ notification (12 months)",
     "System blackout": "EQ blackout starts",
     "CERPAC notification": "CERPAC notification (4 months)",
 }
@@ -397,6 +400,8 @@ class Database:
                     self._upgrade_cerpacs_v9()
                 if version == 10:
                     self._upgrade_permits_v10(existing=current >= 1)
+                if version == 12 and current >= 1:
+                    self._upgrade_eq_notice_v12()
                 self.conn.execute(f"PRAGMA user_version = {version}")
         with self.conn:
             for k, v in DEFAULT_SETTINGS.items():
@@ -487,6 +492,28 @@ class Database:
             kinds = [k.strip() for k in (row[0] or "").split(",") if k.strip()]
             kinds += [k for k in R.PERMIT_KINDS if k not in kinds]
             self.conn.execute("UPDATE settings SET value = ? WHERE key = 'notify_kinds'", (",".join(kinds),))
+
+    def _upgrade_eq_notice_v12(self) -> None:
+        """EQ notice: 7 -> 12 months. Renames the milestone in the saved selection, and moves each 7-month notice
+        already emailed onto the 12-month notice of the same EQ expiry, so it is not emailed a second time and its
+        escalation keeps counting from the day it was sent."""
+        old, new = R.EV_EQ_NOTIFY_OLD, R.EV_EQ_NOTIFY
+        row = self.conn.execute("SELECT value FROM settings WHERE key = 'notify_kinds'").fetchone()
+        if row is not None:
+            kinds = [new if k.strip() == old else k.strip() for k in (row[0] or "").split(",") if k.strip()]
+            self.conn.execute("UPDATE settings SET value = ? WHERE key = 'notify_kinds'", (",".join(kinds),))
+        rows = self.conn.execute("SELECT id, event_key, due_date FROM sent_alerts WHERE kind = ?", (old,)).fetchall()
+        for rid, key, due in rows:
+            head, sep, tail = key.rpartition(f"|{old}|")
+            try:
+                when = date.fromisoformat(tail if sep else due)
+            except (TypeError, ValueError):
+                continue
+            expiry = R.add_months(when, R.EQ_NOTIFY_MONTHS_OLD)
+            new_when = R.add_months(expiry, -R.EQ_NOTIFY_MONTHS)
+            new_key = f"{head}|{new}|{new_when.isoformat()}" if sep else key
+            self.conn.execute("UPDATE OR IGNORE sent_alerts SET event_key = ?, kind = ?, due_date = ? WHERE id = ?",
+                              (new_key, new, new_when.isoformat(), rid))
 
     def _upgrade_settings_v3(self) -> None:
         """Rename saved milestone selections and switch on the notices agreed on 11 Nov 2026."""

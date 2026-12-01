@@ -88,7 +88,7 @@ def test_v10_upgrade_keeps_data_and_adds_reminders(tmp_path):
 
 def test_day_before_expiry():
     c = R.compute_eq(D(2014, 7, 15), D(2024, 7, 10), TODAY, day_before=True)
-    assert (c.expiry, c.blackout_date, c.eq_notification) == (D(2026, 7, 9), D(2026, 1, 9), D(2025, 12, 9))
+    assert (c.expiry, c.blackout_date, c.eq_notification) == (D(2026, 7, 9), D(2026, 1, 9), D(2025, 7, 9))
     # FMI approval on the 1st: the template's DAY(D-1) would give 30 Jul instead of 30 Jun.
     assert R.compute_eq(D(2024, 7, 1), D(2024, 7, 1), TODAY, day_before=True).expiry == D(2026, 6, 30)
     # One day short of the lifespan is the final term, not renewable for one more day.
