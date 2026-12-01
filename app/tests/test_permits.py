@@ -181,12 +181,12 @@ def test_pages_dashboard_and_drill_through(app, tmp_path):
         dash.set_type(src)
         assert not dash.permit_cards[src].isHidden() and not dash.dep_card.isHidden() and dash.pie_card.isHidden()
         t = R.PERMITS[src]
-        assert dash.metrics["vacant"].label.text() == "In country" and dash.metrics["vacant"].value.text() == "3"
+        assert not dash.metrics["in_country"].isHidden() and dash.metrics["in_country"].value.text() == "3"
         assert "EQ" not in dash.report_sub.text() and "CERPAC" not in dash.report_sub.text()
         labels = [s.label() for s in dash.type_view.chart().series()[0].slices()]
         assert labels and not any(x.startswith(("EQ", "CERPAC")) for x in labels)
         assert dash.actions_table.isColumnHidden(3) and dash.ms_table.isColumnHidden(5)
-        dash._open_metric("vacant")
+        dash._open_metric("in_country")
         assert w.stack.currentWidget().table.proxy.rowCount() == 3 and w.stack.currentWidget() is w.pages[t.page]
         dash._open_metric("due")
         ms = w.pages["alerts"].table.proxy
@@ -200,7 +200,7 @@ def test_pages_dashboard_and_drill_through(app, tmp_path):
             value = dash.metrics[metric]
             assert str(shown) == (value.value.text() if metric == "expired" else value.hint.text().split()[0])
     dash.set_type(R.SRC_EQ)
-    assert dash.dep_card.isHidden() and dash.metrics["vacant"].label.text() == "Vacant"
+    assert dash.dep_card.isHidden() and dash.metrics["in_country"].isHidden()  # no Vacant card
     assert not dash.actions_table.isColumnHidden(3)
     page = w.pages["visa"]
     w.show_page("visa")

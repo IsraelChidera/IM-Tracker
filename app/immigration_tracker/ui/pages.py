@@ -169,7 +169,9 @@ class DashboardPage(Page):
         page.addWidget(self.report)
         page.addStretch()  # keeps the header compact when the welcome panel is shown instead of the report
 
-        # Card visuals: six across on a wide screen, reflowing to 3 + 3 or 2 + 2 + 2 on narrower windows.
+        # Card visuals: five across on a wide screen (six in the TWP / business visa views, which add "In country"),
+        # reflowing into balanced rows on narrower windows. There is deliberately no "Vacant" card: clients read
+        # "vacant" as "can be refilled", so it is not a headline figure (the EQ page still filters vacant positions).
         self.metric_grid = ResponsiveGrid(min_width=165)
         self.metrics: dict[str, MetricCard] = {}
         for key, label, tone, tip in (
@@ -177,7 +179,7 @@ class DashboardPage(Page):
             ("actions", "Action required", "red", "Records past a notification, blackout, departure or expiry trigger"),
             ("expired", "Expired / overstay", "orange", "Expired EQs and CERPACs, unused TWPs and visas that expired, and overstays, in scope"),
             ("due", "Milestones in window", "amber", "Milestones falling inside the selected window"),
-            ("vacant", "Vacant", "grey", "EQ positions without an expat"),
+            ("in_country", "In country", "teal", "TWP / business visa holders who have arrived and have no departure recorded"),
             ("health", "On track", "green", "EQ positions On Track, CERPACs Valid, TWP / visa holders in country or awaiting arrival; departed holders are not counted. With the Type slicer, only that register counts"),
         ):
             card = MetricCard(label, tone, tokens, tip + ". Click to drill through.")
@@ -415,13 +417,13 @@ class DashboardPage(Page):
         if key == "due":
             self._open_milestones()
             return
-        if key == "vacant" and self._type in R.PERMITS:
+        if key == "in_country" and self._type in R.PERMITS:
             self.navigate.emit(R.PAGE_OF[self._type], {"status": R.PERMIT_PRESENT})
             return
-        source = R.SRC_EQ if key == "vacant" else self._type or R.SRC_EQ
+        source = self._type or R.SRC_EQ
         bad, good = {R.SRC_EQ: (R.ST_EXPIRED, R.ST_OK), R.SRC_CERPAC: (R.CERPAC_EXPIRED, R.CERPAC_VALID)}.get(
             source, (R.PERMIT_BAD, R.PERMIT_GOOD))
-        status = {"expired": bad, "health": good, "vacant": R.VACANT}.get(key)
+        status = {"expired": bad, "health": good}.get(key)
         self.navigate.emit(R.PAGE_OF[source], {"status": status} if status else {})
 
     # --- refresh -------------------------------------------------------------------
@@ -524,16 +526,18 @@ class DashboardPage(Page):
                                     or "None expired")
 
         self.metrics["due"].set(len(events), f"Next {self._window()} days")
-        ptype, card = R.PERMITS.get(self._type), self.metrics["vacant"]
-        card.label.setText("In country" if ptype else "Vacant")
-        card.setAccessibleName(card.label.text())
-        card.setToolTip((f"{ptype.short} holders who have arrived and have no departure recorded" if ptype
-                         else "EQ positions without an expat") + ". Click to drill through.")
+        # "In country" only means something for one TWP / business visa register; elsewhere the card is hidden
+        # and the other cards widen to fill the row.
+        ptype, card = R.PERMITS.get(self._type), self.metrics["in_country"]
+        if getattr(self, "_in_country_shown", None) != bool(ptype):
+            self._in_country_shown = bool(ptype)
+            card.setVisible(bool(ptype))
+            self.metric_grid.refresh_layout()
         if ptype:
             rows = self.svc.permit_rows[self._type]
+            card.setToolTip(f"{ptype.short} holders who have arrived and have no departure recorded. "
+                            "Click to drill through.")
             card.set(sum(1 for r in rows if r.calc.status in R.PERMIT_PRESENT), f"of {plural(len(rows), ptype.short)}")
-        else:
-            card.set(sum(1 for r in eq if r.calc.vacant), f"of {plural(n, 'EQ position')}")
 
         # On track, within the slicer's scope; departed TWP / visa holders are finished, so not counted.
         active = [r for rows in permits.values() for r in rows if r.calc.status != R.PT_DEPARTED]

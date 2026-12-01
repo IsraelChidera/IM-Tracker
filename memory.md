@@ -197,6 +197,11 @@ Non-renewable distinction (lifecycle column "Renewal"):
   End-to-end on an email-disabled copy: Excel edits reached the app's 30-second auto-update in 13 s.
 - Tests: 105 passing.
 
+### 2026-12-01 — dashboard: no "Vacant" card (client feedback at demo)
+- Clients read "Vacant" as "can be refilled", so the headline card is gone. Five cards in All / EQ / CERPAC views; the
+  TWP / Business visa views add "In country" (key `in_country`). EQ page still filters Vacant / Filled positions.
+- ResponsiveGrid: equal cards with a short last row (5 as 3 + 2) share the last row evenly (finer grid).
+
 ## Gotchas
 - `EQPosition` no longer has expat/cerpac_expiry: its 6th positional field is now `notes`. Use keywords.
 - `run_in_background` threads must have NO Qt parent: deleting a parent while its QThread runs aborts the app.

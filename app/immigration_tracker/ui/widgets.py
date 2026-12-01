@@ -1,6 +1,7 @@
 """Reusable UI building blocks: report visuals, responsive grid, column-driven table, background tasks."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable
@@ -202,6 +203,19 @@ class ResponsiveGrid(QWidget):
             self.grid.removeWidget(w)
         for c in range(self.grid.columnCount()):
             self.grid.setColumnStretch(c, 0)
+        if visible and all(s == 1 for _, s in visible) and len(visible) % cols:
+            # Equal cards with a short last row (e.g. 5 cards as 3 + 2): lay them on a finer grid so the last
+            # row's cards share the full width equally instead of one card stretching double.
+            last = len(visible) % cols
+            fine = cols * last // math.gcd(cols, last)
+            for i, (w, _) in enumerate(visible):
+                in_last = i >= len(visible) - last
+                span = fine // last if in_last else fine // cols
+                r, k = divmod(i, cols)
+                self.grid.addWidget(w, r, k * span if not in_last else (i - (len(visible) - last)) * span, 1, span)
+            for i in range(fine):
+                self.grid.setColumnStretch(i, 1)
+            return
         rows: list[list[list]] = [[]]
         c = 0
         for w, span in visible:
