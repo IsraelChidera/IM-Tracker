@@ -190,7 +190,9 @@ _RENAMED_KINDS = {
 
 DEFAULT_SETTINGS = {
     # "quota_lifespan_years" keeps its original key name; it is the maximum EQ lifespan from first grant.
-    "theme": "light", "alert_window_days": "90", "quota_lifespan_years": "4",
+    "theme": "light", "alert_window_days": "90",
+    # Headline cards on the dashboard in the All / EQ / CERPAC views (Data & Settings → Preferences).
+    "dashboard_cards": "records,actions,due,vacant,health", "quota_lifespan_years": "4",
     "notify_enabled": "0", "notify_method": "outlook", "notify_thresholds": "7,3,1",
     "notify_kinds": DEFAULT_NOTIFY_KINDS,
     "smtp_host": "", "smtp_port": "587", "smtp_security": "starttls", "smtp_user": "",

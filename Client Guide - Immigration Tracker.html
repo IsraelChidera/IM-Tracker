@@ -56,7 +56,7 @@ hr { display:none; }
 </style>
 </head>
 <body>
-<header id="top"><h1>Immigration Tracker — Client Guide</h1><p>Last updated 01 December 2026</p></header>
+<header id="top"><h1>Immigration Tracker — Client Guide</h1><p>Last updated 03 December 2026</p></header>
 <div class="layout">
 <nav aria-label="Contents"><b>Contents</b><a href="#1-what-you-receive">1. What you receive</a><a href="#2-install">2. Install</a><a href="#3-first-time-setup">3. First-time setup</a><a href="#4-everyday-use">4. Everyday use</a><a href="#5-email-notifications-recipients-and-escalation">5. Email notifications, recipients and escalation</a><a href="#6-importing-again-backups-and-recovery">6. Importing again, backups and recovery</a><a href="#7-shared-tracker-one-central-workbook-for-the-whole-team-onedrive">7. Shared tracker: one central workbook for the whole team (OneDrive)</a><a href="#8-where-data-is-stored">8. Where data is stored</a><a href="#9-troubleshooting">9. Troubleshooting</a></nav>
 <main>
@@ -116,7 +116,7 @@ hr { display:none; }
 <tbody>
 <tr>
 <td><strong>Dashboard</strong></td>
-<td>A report in the style of Power BI. Use the <strong>Type</strong> slicer (All / EQ / CERPAC / TWP / Business visa) and the <strong>milestone window</strong> to filter it. It shows five headline cards (<em>Records tracked</em>, <em>Action required</em>, <em>Expired / overstay</em>, <em>Milestones in window</em>, <em>On track</em>; the TWP and Business visa views add <em>In country</em>), expiry and status charts, and tiles grouped into <strong>EQ positions</strong> and <strong>CERPAC</strong> (e.g. <em>EQ notification due</em>, <em>EQ in blackout</em>, <em>Expired EQs</em>, <em>Final-term EQs</em>, <em>CERPAC 4-month / 1-month notice</em>). <strong>Click any card, tile, slice or bar</strong> to open the matching filtered list. Below: <strong>Action required</strong> (each record with <em>why it is flagged</em> and the <em>next step</em>; double-click or press Enter to open it) and <strong>Upcoming milestones</strong>. On a smaller window the dashboard rearranges itself into fewer columns.</td>
+<td>A report in the style of Power BI. Use the <strong>Type</strong> slicer (All / EQ / CERPAC / TWP / Business visa) and the <strong>milestone window</strong> to filter it. It shows headline cards, expiry and status charts, and tiles grouped into <strong>EQ positions</strong> and <strong>CERPAC</strong> (e.g. <em>EQ notification due</em>, <em>EQ in blackout</em>, <em>Expired EQs</em>, <em>Final-term EQs</em>, <em>CERPAC 4-month / 1-month notice</em>). <strong>Click any card, tile, slice or bar</strong> to open the matching filtered list. Below: <strong>Action required</strong> (each record with <em>why it is flagged</em> and the <em>next step</em>; double-click or press Enter to open it) and <strong>Upcoming milestones</strong>. On a smaller window the dashboard rearranges itself into fewer columns.</td>
 </tr>
 <tr>
 <td><strong>EQ Positions</strong></td>
@@ -140,11 +140,31 @@ hr { display:none; }
 </tr>
 <tr>
 <td><strong>Data &amp; Settings</strong></td>
-<td><strong>Clients</strong> (clients and their teams; archive or restore clients), <strong>Notifications</strong> (who receives each client's reminders, delivery by Outlook or SMTP, the reminder schedule and escalation; see section 5), <strong>Import &amp; backups</strong> (import / export Excel, back up now, restore previous data), <strong>Reminder rules</strong> (a summary of every email the app sends, to whom and when), <strong>Preferences</strong> (theme, dashboard milestone window, <strong>maximum EQ lifespan</strong>) and <strong>Business rules</strong>.</td>
+<td><strong>Clients</strong> (clients and their teams; archive or restore clients), <strong>Notifications</strong> (who receives each client's reminders, delivery by Outlook or SMTP, the reminder schedule and escalation; see section 5), <strong>Import &amp; backups</strong> (import / export Excel, back up now, restore previous data), <strong>Reminder rules</strong> (a summary of every email the app sends, to whom and when), <strong>Preferences</strong> (theme, dashboard milestone window, <strong>maximum EQ lifespan</strong>, <strong>dashboard cards</strong>) and <strong>Business rules</strong>.</td>
 </tr>
 </tbody>
 </table></div>
 <p>Dates and statuses recalculate automatically every day, so nothing needs refreshing. Press <strong>F5</strong> to refresh straight away if you like.</p>
+<h3 id="dashboard-cards">Dashboard cards</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>View</th>
+<th>Cards shown</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>All</strong>, <strong>EQ</strong>, <strong>CERPAC</strong></td>
+<td>By default: <em>Records tracked</em>, <em>Action required</em>, <em>Milestones in window</em>, <em>Vacant</em> (EQ positions without an expat) and <em>On track</em>. <em>Expired / overstay</em> is off by default. Choose your own in <strong>Data &amp; Settings → Preferences → Dashboard cards</strong>: tick a card to show it, untick it to hide it. At least one card stays on.</td>
+</tr>
+<tr>
+<td><strong>TWP</strong>, <strong>Business visa</strong></td>
+<td>Always: <em>Records tracked</em>, <em>Action required</em>, <em>Expired / overstay</em>, <em>Milestones in window</em>, <em>In country</em> and <em>On track</em>.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The remaining cards always fill the row evenly. Click a card to open the matching list (for example <em>Vacant</em> opens the vacant EQ positions).</p>
 <h3 id="working-faster">Working faster</h3>
 <div class="table-wrap"><table>
 <thead>

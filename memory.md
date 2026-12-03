@@ -202,6 +202,13 @@ Non-renewable distinction (lifecycle column "Renewal"):
   TWP / Business visa views add "In country" (key `in_country`). EQ page still filters Vacant / Filled positions.
 - ResponsiveGrid: equal cards with a short last row (5 as 3 + 2) share the last row evenly (finer grid).
 
+### 2026-12-03 — dashboard cards selectable (supersedes the "no Vacant card" entry above)
+- User changed their mind: Vacant card back, Expired / overstay hidden by default, and a choice in Preferences.
+- Setting `dashboard_cards` (default "records,actions,due,vacant,health") applies to the All / EQ / CERPAC views;
+  TWP / visa views always show PERMIT_CARDS (with in_country, incl. expired). Preferences → "Dashboard cards"
+  tick boxes (at least one stays on). `DashboardPage._show_cards()` runs at build time and on each refresh.
+- Tests: 106 passing.
+
 ## Gotchas
 - `EQPosition` no longer has expat/cerpac_expiry: its 6th positional field is now `notes`. Use keywords.
 - `run_in_background` threads must have NO Qt parent: deleting a parent while its QThread runs aborts the app.

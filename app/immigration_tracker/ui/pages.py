@@ -14,7 +14,7 @@ from PySide6.QtCharts import (QBarCategoryAxis, QBarSeries, QBarSet, QChart, QCh
 from PySide6.QtCore import QMargins, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
+                               QCheckBox, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
                                QStackedLayout, QTabWidget, QToolTip, QVBoxLayout, QWidget)
 
 from .. import notifications as N
@@ -124,6 +124,19 @@ SOURCE_TONE = {R.SRC_EQ: "chart1", R.SRC_CERPAC: "purple", R.SRC_TWP: "teal", R.
 WINDOW_CHOICES = [30, 60, 90, 180, 365]
 
 
+# Dashboard headline cards (key, label in Preferences). The All / EQ / CERPAC views show the ones ticked in
+# Data & Settings → Preferences; the TWP / business visa views always show PERMIT_CARDS.
+DASHBOARD_CARDS = [("records", "Records tracked"), ("actions", "Action required"), ("expired", "Expired / overstay"),
+                   ("due", "Milestones in window"), ("vacant", "Vacant (EQ positions without an expat)"),
+                   ("health", "On track")]
+PERMIT_CARDS = ("records", "actions", "expired", "due", "in_country", "health")
+
+
+def dashboard_cards(db) -> tuple[str, ...]:
+    chosen = {k.strip() for k in db.get_setting("dashboard_cards").split(",")}
+    return tuple(k for k, _ in DASHBOARD_CARDS if k in chosen) or ("records",)
+
+
 def _chart_view(min_height: int, name: str = "") -> QChartView:
     view = QChartView()
     view.setRenderHint(QPainter.Antialiasing)
@@ -169,9 +182,9 @@ class DashboardPage(Page):
         page.addWidget(self.report)
         page.addStretch()  # keeps the header compact when the welcome panel is shown instead of the report
 
-        # Card visuals: five across on a wide screen (six in the TWP / business visa views, which add "In country"),
-        # reflowing into balanced rows on narrower windows. There is deliberately no "Vacant" card: clients read
-        # "vacant" as "can be refilled", so it is not a headline figure (the EQ page still filters vacant positions).
+        # Card visuals, reflowing into balanced rows on narrower windows. In the All / EQ / CERPAC views the user
+        # picks the cards in Data & Settings → Preferences (default: all but Expired); the TWP / business visa views
+        # always show their own set, with "In country" instead of "Vacant".
         self.metric_grid = ResponsiveGrid(min_width=165)
         self.metrics: dict[str, MetricCard] = {}
         for key, label, tone, tip in (
@@ -179,6 +192,7 @@ class DashboardPage(Page):
             ("actions", "Action required", "red", "Records past a notification, blackout, departure or expiry trigger"),
             ("expired", "Expired / overstay", "orange", "Expired EQs and CERPACs, unused TWPs and visas that expired, and overstays, in scope"),
             ("due", "Milestones in window", "amber", "Milestones falling inside the selected window"),
+            ("vacant", "Vacant", "grey", "EQ positions without an expat"),
             ("in_country", "In country", "teal", "TWP / business visa holders who have arrived and have no departure recorded"),
             ("health", "On track", "green", "EQ positions On Track, CERPACs Valid, TWP / visa holders in country or awaiting arrival; departed holders are not counted. With the Type slicer, only that register counts"),
         ):
@@ -186,6 +200,7 @@ class DashboardPage(Page):
             card.clicked.connect(lambda k=key: self._open_metric(k))
             self.metrics[key] = card
             self.metric_grid.add(card)
+        self._show_cards()
         lay.addWidget(self.metric_grid)
 
         # Column chart + action donut
@@ -410,6 +425,15 @@ class DashboardPage(Page):
         self.navigate.emit("alerts", {"type": self._type, "state": (R.STATE_DUE, R.STATE_UPCOMING)}
                            if self._type else {})
 
+    def _show_cards(self) -> None:
+        """Show the headline cards for the current view; the others widen to fill the row."""
+        shown = PERMIT_CARDS if self._type in R.PERMITS else dashboard_cards(self.svc.db)
+        if getattr(self, "_cards_shown", None) != shown:
+            self._cards_shown = shown
+            for key, c in self.metrics.items():
+                c.setVisible(key in shown)
+            self.metric_grid.refresh_layout()
+
     def _open_metric(self, key: str) -> None:
         if key == "actions":
             self.scroll.ensureWidgetVisible(self.actions_card)
@@ -420,10 +444,10 @@ class DashboardPage(Page):
         if key == "in_country" and self._type in R.PERMITS:
             self.navigate.emit(R.PAGE_OF[self._type], {"status": R.PERMIT_PRESENT})
             return
-        source = self._type or R.SRC_EQ
+        source = R.SRC_EQ if key == "vacant" else self._type or R.SRC_EQ
         bad, good = {R.SRC_EQ: (R.ST_EXPIRED, R.ST_OK), R.SRC_CERPAC: (R.CERPAC_EXPIRED, R.CERPAC_VALID)}.get(
             source, (R.PERMIT_BAD, R.PERMIT_GOOD))
-        status = {"expired": bad, "health": good}.get(key)
+        status = {"expired": bad, "health": good, "vacant": R.VACANT}.get(key)
         self.navigate.emit(R.PAGE_OF[source], {"status": status} if status else {})
 
     # --- refresh -------------------------------------------------------------------
@@ -526,13 +550,11 @@ class DashboardPage(Page):
                                     or "None expired")
 
         self.metrics["due"].set(len(events), f"Next {self._window()} days")
-        # "In country" only means something for one TWP / business visa register; elsewhere the card is hidden
-        # and the other cards widen to fill the row.
+        # Which cards: the TWP / business visa views have a fixed set; the All / EQ / CERPAC views show the cards
+        # chosen in Preferences. Hidden cards leave no gap: the others widen to fill the row.
         ptype, card = R.PERMITS.get(self._type), self.metrics["in_country"]
-        if getattr(self, "_in_country_shown", None) != bool(ptype):
-            self._in_country_shown = bool(ptype)
-            card.setVisible(bool(ptype))
-            self.metric_grid.refresh_layout()
+        self._show_cards()
+        self.metrics["vacant"].set(sum(1 for r in eq if r.calc.vacant), f"of {plural(n, 'EQ position')}")
         if ptype:
             rows = self.svc.permit_rows[self._type]
             card.setToolTip(f"{ptype.short} holders who have arrived and have no departure recorded. "
@@ -2350,8 +2372,40 @@ class DataPage(Page):
         form.setColumnStretch(2, 1)
         st.body.addLayout(form)
         lay.addWidget(st)
+
+        cards = Card()
+        cards.body.addWidget(_title("Dashboard cards"))
+        cards.body.addWidget(_muted(
+            "Choose the headline cards at the top of the dashboard in the All, EQ and CERPAC views. The TWP and "
+            "Business visa views always show their own cards (with In country instead of Vacant)."))
+        boxes = QHBoxLayout()
+        boxes.setSpacing(18)
+        self.card_boxes: dict[str, QCheckBox] = {}
+        chosen = dashboard_cards(svc.db)
+        for key, label in DASHBOARD_CARDS:
+            box = QCheckBox(label)
+            box.setChecked(key in chosen)
+            box.toggled.connect(lambda _=False, k=key: self._cards_changed(k))
+            self.card_boxes[key] = box
+            boxes.addWidget(box)
+        boxes.addStretch()
+        cards.body.addLayout(boxes)
+        lay.addWidget(cards)
         lay.addStretch()
         return tab
+
+    def _cards_changed(self, key: str) -> None:
+        keys = [k for k, b in self.card_boxes.items() if b.isChecked()]
+        if not keys:  # at least one card: tick the one just unticked again
+            box = self.card_boxes[key]
+            box.blockSignals(True)
+            box.setChecked(True)
+            box.blockSignals(False)
+            self.message.emit("Keep at least one dashboard card.")
+            return
+        self.svc.db.set_setting("dashboard_cards", ",".join(keys))
+        self.data_changed.emit()
+        self.message.emit("Dashboard cards updated.")
 
     def _create_rules_tab(self, svc) -> QWidget:
         """Create Rules tab."""

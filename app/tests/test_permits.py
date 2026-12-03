@@ -233,3 +233,40 @@ def test_dialogs_validate(app):
     assert "No arrival" in DepartureDialog([Permit(1, 1, "X")], TODAY).validate()
     eq = EQDialog(EQPosition(1, 1, "A", D(2024, 7, 10), D(2024, 7, 10), day_before=True), TODAY)
     assert eq.result_record().day_before is True and "09-Jul-2026" in eq.preview.text()
+
+
+def test_dashboard_cards_default_and_preferences(app, tmp_path):
+    """All / EQ / CERPAC views: every card but Expired by default (Vacant included), chosen in Preferences.
+    TWP / business visa views keep their own set with In country."""
+    from immigration_tracker.ui.main_window import MainWindow
+    from records import add_eq
+    db = Database(tmp_path / "t.db")
+    add_eq(db, 1, "ENGINEER", D(2024, 1, 1), D(2025, 12, 1), "Jane", D(2027, 1, 1))
+    add_eq(db, 2, "ADVISOR", D(2024, 1, 1), D(2025, 12, 1))
+    db.save_permit(R.SRC_TWP, Permit(None, 1, "P1", D(2026, 10, 1), D(2027, 6, 1), D(2026, 11, 1)))
+    w = MainWindow(TrackerService(db, today=TODAY))
+    dash = w.pages["dashboard"]
+
+    def shown():
+        return [k for k, c in dash.metrics.items() if not c.isHidden()]
+
+    for view in ("", R.SRC_EQ, R.SRC_CERPAC):
+        dash.set_type(view)
+        assert shown() == ["records", "actions", "due", "vacant", "health"], view
+    assert dash.metrics["vacant"].value.text() == "1"
+    dash._open_metric("vacant")
+    assert w.stack.currentWidget() is w.pages["eq"] and w.pages["eq"].table.proxy.rowCount() == 1
+    for src in R.PERMITS:
+        dash.set_type(src)
+        assert shown() == ["records", "actions", "expired", "due", "in_country", "health"]
+
+    data = w.pages["data"]
+    data.card_boxes["expired"].setChecked(True)
+    data.card_boxes["vacant"].setChecked(False)
+    assert db.get_setting("dashboard_cards") == "records,actions,expired,due,health"
+    dash.set_type(R.SRC_EQ)
+    assert shown() == ["records", "actions", "expired", "due", "health"]
+    for key in ("records", "actions", "expired", "due"):
+        data.card_boxes[key].setChecked(False)
+    data.card_boxes["health"].setChecked(False)  # the last one can't be unticked
+    assert data.card_boxes["health"].isChecked() and db.get_setting("dashboard_cards") == "health"

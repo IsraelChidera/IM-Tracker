@@ -270,7 +270,7 @@ def test_dashboard_welcome_until_there_is_data_and_lazy_refresh(app, tmp_path):
     w = MainWindow(TrackerService(db, today=TODAY))
     dash = w.pages["dashboard"]
     assert not dash.welcome.isHidden() and dash.report.isHidden()
-    assert dash.metric_grid.grid.count() == 6 and dash.chart_grid.grid.count() == 2  # visuals are laid out
+    assert dash.metric_grid.grid.count() == 5 and dash.chart_grid.grid.count() == 2  # visuals are laid out
     assert dash.status_grid.grid.count() == 4 and dash.group_grid.grid.count() == 4  # one per register
     db.save_eq(EQPosition(None, 1, "ALPHA", date(2024, 1, 1), date(2024, 12, 12)))
     w.reload()
